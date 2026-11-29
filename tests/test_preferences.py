@@ -23,7 +23,7 @@ class PreferenceTests(unittest.TestCase):
             self.store.register_trajectory({
                 "id": name, "candidate": name, "task": "Humanoid",
                 "video": name + ".mp4", "transitions": name + ".npz",
-                "features": [value] * 18, "metadata": {"schema": "humanoid-root-v1"},
+                "features": [value] * 18, "metadata": {"schema": "humanoid-root-v2"},
             })
         self.store.create_round("r1", "Humanoid", 1, [("slow", "fast")])
         with self.store.connect() as db:
@@ -190,6 +190,73 @@ class PreferenceTests(unittest.TestCase):
                 module.record(runner, SimpleNamespace(
                     checkpoint="test.pth", preference_record_dir=self.temp.name))
 
+    def test_fixed_clip_continues_after_falls_and_preserves_terminal_transitions(self):
+        import contextlib
+        import importlib.util
+        import sys
+
+        class Tensor(np.ndarray):
+            def detach(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return np.asarray(self)
+
+        def tensor(value):
+            return np.asarray(value, dtype=float).view(Tensor)
+
+        env = SimpleNamespace(
+            num_envs=1, envs=[object()], device="cpu", gym=Mock(),
+            dt=1/60, control_freq_inv=1, sim=object(),
+            root_states=tensor(np.zeros((1, 13))), obs_buf=tensor(np.zeros((1, 108))),
+            zero_actions=lambda: tensor(np.zeros((1, 21))),
+        )
+        def reset(ids):
+            env.root_states[:] = 0
+            env.root_states[0, 2] = 1
+            env.root_states[0, 6] = 1
+        env.reset_idx = reset
+        env.pre_physics_step = lambda actions: setattr(env, "actions", actions)
+        env.compute_observations = Mock()
+        env.gym.create_camera_sensor.return_value = 0
+        env.gym.get_camera_image.return_value = np.zeros((480, 640, 4), dtype=np.uint8)
+        action = tensor(np.ones((1, 21)))
+        def step(environment, actions):
+            env.root_states[0, 0] += 1
+            return None, [1.0], [env.root_states[0, 0] == 2], {}
+        player = SimpleNamespace(
+            env=env, restore=Mock(), env_reset=lambda env: None, get_batch_size=Mock(),
+            is_rnn=False, get_action=lambda obs, deterministic: action, env_step=step,
+        )
+        fake_torch = SimpleNamespace(
+            tensor=lambda *args, **kwargs: args[0], long="long", no_grad=contextlib.nullcontext)
+        fake_gymapi = SimpleNamespace(
+            CameraProperties=lambda: SimpleNamespace(), Vec3=lambda *args: args, IMAGE_COLOR=0)
+        spec = importlib.util.spec_from_file_location("rollout_under_test", "eureka/preferences/rollout.py")
+        module = importlib.util.module_from_spec(spec)
+        frames = []
+        writer = SimpleNamespace(append_data=lambda frame: frames.append(frame.shape))
+        with patch.dict(sys.modules, {"isaacgym": SimpleNamespace(gymapi=fake_gymapi),
+                                      "torch": fake_torch}):
+            spec.loader.exec_module(module)
+            with patch.object(module.imageio, "get_writer",
+                              return_value=contextlib.nullcontext(writer)):
+                module.record(SimpleNamespace(create_player=lambda: player), SimpleNamespace(
+                    checkpoint="test.pth", preference_record_dir=self.temp.name,
+                    preference_steps=5, seed=123))
+        data = np.load(Path(self.temp.name) / "transitions.npz", allow_pickle=False)
+        self.assertEqual(len(frames), 5)
+        np.testing.assert_array_equal(data["episode_ids"], [0, 0, 1, 1, 2])
+        np.testing.assert_array_equal(data["dones"], [False, True, False, True, False])
+        self.assertEqual(data["next_states"][1, 0], 2)
+        self.assertEqual(data["states"][2, 0], 0)
+        metadata = json.loads((Path(self.temp.name) / "rollout.json").read_text())
+        self.assertEqual(metadata["episodes"], 3)
+        self.assertAlmostEqual(metadata["duration_seconds"], 5/60)
+
     def test_workflow_gate_bt_and_resume_without_replaying(self):
         directory = Path(self.temp.name)
         code = directory / "reward.py"
@@ -211,7 +278,7 @@ class PreferenceTests(unittest.TestCase):
             folder = Path(next(x.split("=", 1)[1] for x in command
                                if x.startswith("+preference_record_dir=")))
             value = 1 if "candidate-001" in str(folder) else 0
-            (folder / "rollout.json").write_text(json.dumps({"features": [value] * 18}))
+            (folder / "rollout.json").write_text(json.dumps({"schema": "humanoid-root-v2", "features": [value] * 18}))
             (folder / "rollout.mp4").write_bytes(b"test video")
             (folder / "transitions.npz").write_bytes(b"test transitions")
             return SimpleNamespace(returncode=0)

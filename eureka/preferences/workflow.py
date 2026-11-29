@@ -2,6 +2,7 @@
 import itertools
 import json
 import logging
+import signal
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from . import bt
-from .store import Store
+from .store import FEATURE_SCHEMA, Store
 
 
 def human_round(config, iteration):
@@ -23,7 +24,7 @@ def human_round(config, iteration):
 def select(config, iteration, candidates, output_file, isaac_root, task, suffix, run_id):
     """Return candidate list index and feedback. All artifacts go in a shared dataset."""
     store = Store(config.data_dir)
-    round_id = f"{run_id}-iteration-{iteration + 1:03d}"
+    round_id = f"{run_id}-iteration-{iteration + 1:03d}-{FEATURE_SCHEMA}"
     shortlist = sorted(range(len(candidates)), key=lambda i: candidates[i]["score"],
                        reverse=True)[:config.max_candidates]
     recorded = {}
@@ -56,7 +57,7 @@ def select(config, iteration, candidates, output_file, isaac_root, task, suffix,
             directory.mkdir(parents=True, exist_ok=True)
             shutil.copy(candidate["code_path"], directory / "reward.py")
             command = [
-                sys.executable, "-u", f"{isaac_root}/train.py", "hydra/output=subprocess",
+                sys.executable, "-X", "faulthandler", "-u", f"{isaac_root}/train.py", "hydra/output=subprocess",
                 f"task={task}{suffix}", f"checkpoint={checkpoint}", "test=True",
                 "num_envs=1", "headless=True", "capture_video=False",
                 "+task.enableCameraSensors=True", f"graphics_device_id={config.graphics_device_id}",
@@ -65,9 +66,13 @@ def select(config, iteration, candidates, output_file, isaac_root, task, suffix,
             ]
             with (directory / "playback.log").open("w") as log:
                 result = subprocess.run(command, stdout=log, stderr=log)
+                log.write(f"\nPlayback process exit status: {result.returncode}\n")
             metadata_path = directory / "rollout.json"
             if result.returncode or not metadata_path.exists():
-                logging.warning("Rollout failed. See %s", directory / "playback.log")
+                reason = (signal.Signals(-result.returncode).name if result.returncode < 0
+                          else f"exit {result.returncode}")
+                logging.warning("Rollout failed (%s, metadata exists=%s). See %s",
+                                reason, metadata_path.exists(), directory / "playback.log")
                 break
             metadata = json.loads(metadata_path.read_text())
             metadata.update({"run": run_id, "iteration": iteration + 1,

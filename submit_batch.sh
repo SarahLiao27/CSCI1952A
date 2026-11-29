@@ -6,7 +6,7 @@
 #SBATCH --gres=gpu:2
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=24G
-#SBATCH --time=12:00:00
+#SBATCH --time=2:00:00
 #SBATCH --output=log-eureka/eureka-%j.out
 
 set -euo pipefail
@@ -75,4 +75,5 @@ echo "Starting Eureka on GPU $training_gpu"
 python -c 'import isaacgym'
 python -u eureka.py env=humanoid sample=8 iteration=5 max_iterations=1000 \
     capture_video=False llm_max_tokens=1024 \
+    max_parallel_training=2 \
     "model=$model" "llm_base_url=$base_url" "$@"

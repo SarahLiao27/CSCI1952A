@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+FEATURE_SCHEMA = "humanoid-root-v2"
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
@@ -131,16 +134,23 @@ class Store:
 
     def training_rows(self, task):
         with self.connect() as db:
-            return [dict(row) for row in db.execute(
-                """SELECT a.features fa,b.features fb,v.choice
+            rows = db.execute(
+                """SELECT a.features fa,b.features fb,v.choice,a.metadata ma,b.metadata mb
                    FROM votes v JOIN pairs p ON p.id=v.pair_id
                    JOIN rounds r ON r.id=p.round_id
                    JOIN trajectories a ON a.id=p.a JOIN trajectories b ON b.id=p.b
                    WHERE r.task=? AND r.status='complete' ORDER BY v.id""", (task,)
-            )]
+            ).fetchall()
+            return [dict(row) for row in rows if
+                    json.loads(row["ma"]).get("schema") == FEATURE_SCHEMA and
+                    json.loads(row["mb"]).get("schema") == FEATURE_SCHEMA]
 
     def latest_model(self, task):
         with self.connect() as db:
-            row = db.execute("SELECT id,payload FROM models WHERE task=? ORDER BY id DESC LIMIT 1",
-                             (task,)).fetchone()
-            return (row["id"], json.loads(row["payload"])) if row else (None, None)
+            rows = db.execute("SELECT id,payload FROM models WHERE task=? ORDER BY id DESC",
+                              (task,)).fetchall()
+            for row in rows:
+                payload = json.loads(row["payload"])
+                if payload.get("schema") == FEATURE_SCHEMA:
+                    return row["id"], payload
+            return None, None

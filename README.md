@@ -203,8 +203,8 @@ or fewer if fewer trained successfully. Change this with
 `preferences.max_candidates=3`. Every recorded candidate is replayed from its
 saved best checkpoint (or latest checkpoint if no best was saved) using the same
 seeds, by default `preferences.seeds=[123,456]`. These are fresh deterministic
-evaluation rollouts, one environment at a time, recorded until the first terminal
-step or `preferences.rollout_steps=300`.
+evaluation rollouts, one environment at a time, recorded for `preferences.rollout_steps=300` steps (about five seconds at
+60 Hz). Policies that fall reset and continue within the same clip.
 
 Recording uses a headless Isaac Gym camera sensor, not a desktop screen grab.
 Vulkan and the NVIDIA graphics driver must work on the compute node. Camera
@@ -225,7 +225,7 @@ After human review, a regularized **linear Bradley–Terry model** is fitted to
 all completed Humanoid labels in the shared dataset. It scores behavior using
 18 fixed trajectory-summary features: means and standard deviations of torso
 height, root velocities, planar speed, uprightness, angular speed, and action
-energy, plus duration fraction and terminal status. It uses neither candidate
+energy, plus mean episode length as a fraction of the clip and terminations per second. It uses neither candidate
 IDs nor task scores as input. Ties are soft targets of 0.5.
 
 On iterations without human review, BT selects among the recorded shortlist
@@ -239,7 +239,9 @@ use the latest round's winner for final evaluation. Ordinary runs retain the
 highest task-scoring reward across rounds. This avoids comparing raw BT scores
 from changing model versions. This implementation ranks candidates; it does not
 yet learn a PBRR transition correction. A small preference dataset can overfit.
-Use fresh human judgments on held-out rollouts to assess model quality.
+Use fresh human judgments on held-out rollouts to assess model quality. Fixed-duration recordings use feature schema `humanoid-root-v2`;
+older first-episode clips and labels remain stored but are excluded from the
+new BT fit. A resume records new versioned clips instead of reusing old ones.
 
 ## Saved data and interrupted reviews
 
@@ -250,7 +252,8 @@ The shared `preference-data/` directory (ignored by Git) contains:
 - `rollouts/<trajectory-id>/rollout.mp4`: the displayed trajectory.
 - `transitions.npz`: aligned root states, next root states, observations,
   next observations, policy actions, proxy rewards, dones, seed, and timestep.
-  Humanoid recording stops at the first terminal step before automatic reset.
+  Episode IDs separate resets. Terminal next states are saved before explicit
+  reset, so the dataset contains no artificial transition across episode boundaries.
 - `rollout.json`, `reward.py`, and `playback.log`: features, seed/horizon,
   source checkpoint, reward source, and recording diagnostics.
 

@@ -2,6 +2,8 @@
 import json
 import numpy as np
 
+from .store import FEATURE_SCHEMA
+
 
 def fit(store, task):
     rows = store.training_rows(task)
@@ -24,7 +26,7 @@ def fit(store, task):
         weights -= rate * gradient
         if np.linalg.norm(gradient) < 1e-7:
             break
-    payload = {"schema": "humanoid-root-v1", "mean": mean.tolist(),
+    payload = {"schema": FEATURE_SCHEMA, "mean": mean.tolist(),
                "scale": scale.tolist(), "weights": weights.tolist(), "labels": len(rows)}
     with store.connect() as db:
         cursor = db.execute("INSERT INTO models(task,payload) VALUES (?,?)",

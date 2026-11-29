@@ -36,7 +36,7 @@ preferences:
   max_candidates: 3 # highest task-scoring candidates recorded each iteration
   seeds: [123, 456] # identical evaluation starts for all candidates
   graphics_device_id: ${oc.env:EUREKA_GRAPHICS_DEVICE_ID,0} # camera device ordinal; default 0 with one visible GPU
-  rollout_steps: 300 # ends at the first terminal transition or this horizon
+  rollout_steps: 300 # fixed clip horizon; about 5 seconds at 60 Hz, resetting after falls
   wait_timeout_seconds: 0 # 0 waits until labels arrive or Slurm ends the job
   use_bt: true # model selects on iterations that do not request humans
   min_bt_labels: 6 # task-score fallback until this many labels exist
