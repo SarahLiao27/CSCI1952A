@@ -130,3 +130,153 @@ If you find our work useful, please consider citing us!
 
 Disclaimer: This project is strictly for research purposes, and not an official product from NVIDIA.
 
+
+# Human preferences for Humanoid
+
+Preference collection runs locally on Oscar's shared filesystem. The default
+`preferences.mode=none` uses task-score selection without recording preference
+rollouts or waiting for people. This workflow currently supports `env=humanoid`.
+
+Install video encoding support once in the **eureka** Conda environment:
+
+```bash
+conda activate eureka
+python -m pip install 'imageio[ffmpeg]>=2.19,<3'
+```
+
+From the repository root, create Slurm's output directory before submission:
+
+```bash
+mkdir -p log-eureka log-VLLM
+# Ordinary Eureka
+sbatch submit_batch.sh preferences.mode=none
+
+# Review after iteration 1, then use the learned BT model for later iterations
+sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
+  max_parallel_training=1 preferences.mode=once
+
+# Review every two iterations; use BT between review rounds when enough labels exist
+sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
+  max_parallel_training=1 preferences.mode=every_n preferences.every_n=2
+
+# Use a previously learned preference model without human gates
+sbatch submit_batch.sh env=humanoid preferences.mode=bt
+```
+
+Other Eureka arguments, including `num_eval=0` to skip final evaluation, can be
+passed to `sbatch`. Preference recording is independent of `capture_video`;
+keep that training-video option false. The batch script requests two GPUs and
+48 GB of system RAM. Waiting for labels keeps the allocation alive and counts
+against its walltime. Choose a walltime sufficient for training and review.
+
+## Review interface
+
+In a separate **VS Code Remote terminal on Oscar** (the VS Code host is fine),
+start the server using the same checkout and shared dataset:
+
+```bash
+cd ~/CSCI1952A/eureka
+conda activate eureka
+python -m preferences.server --data ../preference-data --port 8765
+```
+
+Forward port **8765** in VS Code's **Ports** panel and open the forwarded URL.
+The server binds only to localhost. Keep this port forwarding private. It is
+a collaborator review tool, with reviewer IDs rather than account authentication.
+One server per dataset is sufficient; multiple reviewers can use that server.
+
+Enter a consistent reviewer ID, play the two videos, select **A**, **B**, or
+**Tie**, optionally write a comment, and click **Save preference**. The same
+reviewer can edit a saved label while a round is pending. After every pair has
+at least one saved label, click **Finish round and resume training**. This
+locks the round. Wait until all intended reviewers have submitted before
+finishing. A browser refresh preserves saved labels.
+
+The training log prints the pending round and dataset location. If the interface
+is empty, training has not published a comparison round yet. The page polls for
+new rounds automatically.
+
+## Recording, selection, and BT
+
+Each enabled iteration records the **top three valid candidates by task score**,
+or fewer if fewer trained successfully. Change this with
+`preferences.max_candidates=3`. Every recorded candidate is replayed from its
+saved best checkpoint (or latest checkpoint if no best was saved) using the same
+seeds, by default `preferences.seeds=[123,456]`. These are fresh deterministic
+evaluation rollouts, one environment at a time, recorded until the first terminal
+step or `preferences.rollout_steps=300`.
+
+Recording uses a headless Isaac Gym camera sensor, not a desktop screen grab.
+Vulkan and the NVIDIA graphics driver must work on the compute node. The batch
+script selects the training GPU's Vulkan ordinal when the Slurm GPU IDs are
+numeric. For manual runs, set `preferences.graphics_device_id=1` if the training
+GPU is physical GPU 1; Vulkan ordinals can differ from CUDA-visible ordinals.
+Check `preference-data/rollouts/*/playback.log` if recording fails.
+
+Three candidates and two seeds yield six comparisons: each candidate pair is
+compared at each seed, with A/B ordering alternated and candidate metrics hidden.
+Humans select the winner by mean pairwise preference score (win=1, tie=0.5).
+Each pair has equal weight even if reviewer counts differ. Tied candidates use
+stable candidate-ID order. With only one recorded candidate, the run continues
+without a labeling gate and logs task-score selection.
+
+After human review, a regularized **linear Bradley–Terry model** is fitted to
+all completed Humanoid labels in the shared dataset. It scores behavior using
+18 fixed trajectory-summary features: means and standard deviations of torso
+height, root velocities, planar speed, uprightness, angular speed, and action
+energy, plus duration fraction and terminal status. It uses neither candidate
+IDs nor task scores as input. Ties are soft targets of 0.5.
+
+On iterations without human review, BT selects among the recorded shortlist
+once at least `preferences.min_bt_labels=6` labels exist; otherwise selection
+falls back to task score. Model versions and the selection method are saved in
+`preference_selection_iter*.json`. Comments are saved verbatim and a bounded
+excerpt is sent to Qwen as behavioral feedback. Comments are not BT features.
+
+Preference-enabled runs advance the **selected winner from each round**, and
+use the latest round's winner for final evaluation. Ordinary runs retain the
+highest task-scoring reward across rounds. This avoids comparing raw BT scores
+from changing model versions. This implementation ranks candidates; it does not
+yet learn a PBRR transition correction. A small preference dataset can overfit.
+Use fresh human judgments on held-out rollouts to assess model quality.
+
+## Saved data and interrupted reviews
+
+The shared `preference-data/` directory (ignored by Git) contains:
+
+- `preferences.sqlite3`: trajectory IDs, round status, pairings, reviewer IDs,
+  choices, comments, and versioned BT parameters.
+- `rollouts/<trajectory-id>/rollout.mp4`: the displayed trajectory.
+- `transitions.npz`: aligned root states, next root states, observations,
+  next observations, policy actions, proxy rewards, dones, seed, and timestep.
+  Humanoid recording stops at the first terminal step before automatic reset.
+- `rollout.json`, `reward.py`, and `playback.log`: features, seed/horizon,
+  source checkpoint, reward source, and recording diagnostics.
+
+The UI's **Export dataset** downloads all database tables as JSON. Keep the
+rollout directory with the export to retain its videos and transition arrays.
+The shared database should be on a filesystem supporting SQLite/POSIX file
+locking. Use one review server and back up the entire dataset directory.
+
+At each preference boundary, Eureka writes
+`preference_checkpoint_iter<N>.json` into its timestamped output directory.
+If Slurm ends while waiting, the collected labels remain available to the review
+server. Finish labeling, then start a replacement job with the same task,
+sample count, suffix, preference settings, and total iteration count:
+
+```bash
+sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
+  max_parallel_training=1 preferences.mode=once \
+  preferences.resume_from=eureka/outputs/eureka/RUN/preference_checkpoint_iter0.json
+```
+
+Replace `RUN` with the original timestamp. Keep the original output directory,
+checkpoints, and shared dataset. Resume reuses completed candidate training and
+registered rollouts at that boundary; later iterations proceed normally. This
+checkpoint does not resume a PPO process interrupted mid-training.
+
+Checks for the preference data path and selection regressions can be run with:
+
+```bash
+PYTHONPATH=eureka python -m unittest discover -s tests -v
+```

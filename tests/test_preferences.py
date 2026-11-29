@@ -1,0 +1,217 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from preferences import bt
+from preferences.store import Store
+from preferences.workflow import human_round, select
+from preferences.metrics import read_metrics
+from utils.misc import block_until_training
+
+
+class PreferenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = Store(self.temp.name)
+        for name, value in (("slow", 0), ("fast", 1)):
+            self.store.register_trajectory({
+                "id": name, "candidate": name, "task": "Humanoid",
+                "video": name + ".mp4", "transitions": name + ".npz",
+                "features": [value] * 18, "metadata": {"schema": "humanoid-root-v1"},
+            })
+        self.store.create_round("r1", "Humanoid", 1, [("slow", "fast")])
+        with self.store.connect() as db:
+            self.pair = db.execute("SELECT id FROM pairs").fetchone()["id"]
+
+    def test_vote_upsert_comments_tie_and_close(self):
+        with self.assertRaises(ValueError):
+            self.store.finish_round("r1")
+        self.store.vote(self.pair, "reviewer", "tie", "Both are acceptable")
+        self.store.vote(self.pair, "reviewer", "b", "B stays upright")
+        with self.store.connect() as db:
+            votes = db.execute("SELECT * FROM votes").fetchall()
+        self.assertEqual(len(votes), 1)
+        self.assertEqual(votes[0]["comment"], "B stays upright")
+        self.assertEqual(self.store.finish_round("r1"), "fast")
+        with self.assertRaises(ValueError):
+            self.store.vote(self.pair, "late", "a", "")
+        self.assertEqual(self.store.trajectory("fast")["features"], [1] * 18)
+
+    def test_bt_generalizes_to_new_features_and_versions(self):
+        self.store.vote(self.pair, "reviewer", "b", "")
+        self.store.finish_round("r1")
+        first = bt.fit(self.store, "Humanoid")
+        version, model = self.store.latest_model("Humanoid")
+        self.assertEqual(first, version)
+        self.assertGreater(bt.score(model, [0.9] * 18), bt.score(model, [0.1] * 18))
+        self.assertGreater(bt.fit(self.store, "Humanoid"), first)
+        self.assertEqual(self.store.latest_model("Ant"), (None, None))
+
+    def test_tie_has_no_directional_bt_signal(self):
+        self.store.vote(self.pair, "r", "tie", "")
+        self.store.finish_round("r1")
+        bt.fit(self.store, "Humanoid")
+        self.assertTrue(np.allclose(self.store.latest_model("Humanoid")[1]["weights"], 0))
+
+    def test_schedule(self):
+        config = SimpleNamespace(mode="once", every_n=2)
+        self.assertTrue(human_round(config, 0))
+        self.assertFalse(human_round(config, 1))
+        config.mode = "every_n"
+        self.assertFalse(human_round(config, 0))
+        self.assertTrue(human_round(config, 1))
+        config.mode = "none"
+        self.assertFalse(human_round(config, 1))
+
+    def test_incomplete_metrics_and_missing_gt_do_not_crash(self):
+        log = Path(self.temp.name) / "train.txt"
+        log.write_text("Tensorboard Directory: /events\n")
+        with self.assertRaises(ValueError):
+            read_metrics(log, -9)
+        with patch("preferences.metrics.load_tensorboard_logs", return_value={"gt_reward": []}):
+            with self.assertRaises(ValueError):
+                read_metrics(log, 0)
+        with patch("preferences.metrics.load_tensorboard_logs",
+                   return_value={"consecutive_successes": [1, 2], "gpt_reward": [4, 4]}):
+            _, score, corr = read_metrics(log, 0)
+        self.assertEqual(score, 2)
+        self.assertEqual(corr, 0)
+
+    def test_startup_wait_stops_when_child_dies_without_traceback(self):
+        log = Path(self.temp.name) / "killed.txt"
+        log.write_text("native allocation failed")
+        block_until_training(str(log), process=SimpleNamespace(poll=lambda: -9))
+
+    def test_main_preserves_response_ids_after_parse_failure(self):
+        import ast
+        import logging
+        import os
+        import shutil
+        import sys
+        from utils.extract_task_code import get_function_signature
+
+        source = Path("eureka/eureka.py").read_text()
+        main = next(node for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "main")
+        main.decorator_list = []
+        root = Path(self.temp.name)
+        project = root / "eureka"
+        environment = project / "envs/isaac"
+        environment.mkdir(parents=True)
+        (environment / "humanoid.py").write_text("class Humanoid:\n    def compute_reward(self):\n        pass\n")
+        (environment / "humanoid_obs.py").write_text("# observations")
+        prompts = project / "utils/prompts"
+        prompts.mkdir(parents=True)
+        for name in ("initial_system", "code_output_tip", "code_feedback", "initial_user",
+                     "reward_signature", "policy_feedback", "execution_error_feedback"):
+            (prompts / (name + ".txt")).write_text("")
+        isaac = root / "isaac"
+        (isaac / "tasks").mkdir(parents=True)
+        responses = [{"message": {"content": text}} for text in (
+            "invalid", "def compute_reward(x): return x", "def compute_reward(x): return x * 2")]
+        process = Mock(returncode=0)
+        plot = Mock()
+        plot.subplots.return_value = (Mock(), [Mock(), Mock()])
+        def metrics(path, returncode):
+            return {"consecutive_successes": np.array([1.0])}, (
+                2.0 if "response2" in path else 1.0), 0.0
+
+        namespace = {
+            "Path": Path, "os": os, "sys": sys, "shutil": shutil, "json": json,
+            "np": np, "logging": logging, "re": __import__("re"), "plt": plot,
+            "subprocess": SimpleNamespace(Popen=Mock(return_value=process)),
+            "EUREKA_ROOT_DIR": str(project), "ISAAC_ROOT_DIR": str(isaac),
+            "file_to_string": lambda path: Path(path).read_text(),
+            "create_task": Mock(), "set_freest_gpu": Mock(), "block_until_training": Mock(),
+            "get_function_signature": get_function_signature, "read_metrics": metrics,
+            "generate_rewards": lambda *args: (responses, dict.fromkeys(
+                ("prompt_tokens", "completion_tokens", "total_tokens"), 1)),
+        }
+        exec(compile(ast.Module(body=[main], type_ignores=[]), "<main regression>", "exec"), namespace)
+        cfg = SimpleNamespace(
+            max_parallel_training=1, preferences=SimpleNamespace(mode="none", resume_from=None),
+            env=SimpleNamespace(task="Humanoid", env_name="humanoid", description="run"),
+            suffix="Qwen", model="test", sample=3, iteration=1, temperature=0.7,
+            llm_base_url="http://local", llm_max_tokens=100, max_iterations=5, capture_video=False,
+            use_wandb=False, wandb_username="", wandb_project="", num_eval=0,
+        )
+        workspace = root / "run"
+        workspace.mkdir()
+        previous = Path.cwd()
+        os.chdir(workspace)
+        try:
+            namespace["main"](cfg)
+            messages = json.loads(Path("messages.json").read_text())
+            self.assertEqual(messages[-2]["content"], responses[2]["message"]["content"])
+            self.assertTrue((isaac / "tasks/humanoidqwen.py").read_text().endswith(
+                "@torch.jit.script\ndef compute_reward(x): return x * 2\n"))
+        finally:
+            os.chdir(previous)
+
+    def test_workflow_gate_bt_and_resume_without_replaying(self):
+        directory = Path(self.temp.name)
+        code = directory / "reward.py"
+        code.write_text("# reward")
+        network = directory / "nn"
+        network.mkdir()
+        (network / "HumanoidQwen.pth").write_text("checkpoint")
+        log = directory / "train.txt"
+        log.write_text(f"Network Directory: {network}\n")
+        candidates = [{"response_id": i, "score": float(10-i), "code_path": str(code),
+                       "log_path": str(log)} for i in range(2)]
+        config = SimpleNamespace(
+            mode="once", every_n=1, max_candidates=3, seeds=[42], rollout_steps=20,
+            data_dir=str(directory / "data"), wait_timeout_seconds=10,
+            use_bt=True, min_bt_labels=1, graphics_device_id=0,
+        )
+        def playback(command, **kwargs):
+            folder = Path(next(x.split("=", 1)[1] for x in command
+                               if x.startswith("+preference_record_dir=")))
+            value = 1 if "candidate-001" in str(folder) else 0
+            (folder / "rollout.json").write_text(json.dumps({"features": [value] * 18}))
+            (folder / "rollout.mp4").write_bytes(b"test video")
+            (folder / "transitions.npz").write_bytes(b"test transitions")
+            return SimpleNamespace(returncode=0)
+
+        original_round = Store.round
+        def reviewed(store, round_id):
+            state = original_round(store, round_id)
+            if state and state["status"] == "pending":
+                with store.connect() as db:
+                    pair = db.execute("SELECT * FROM pairs WHERE round_id=?", (round_id,)).fetchone()
+                side = "a" if "candidate-001" in pair["a"] else "b"
+                store.vote(pair["id"], "tester", side, "Better posture")
+                store.finish_round(round_id)
+                state = original_round(store, round_id)
+            return state
+
+        output = directory / "task.py"
+        # Selection files belong in the caller's run directory.
+        with patch("preferences.workflow.subprocess.run", side_effect=playback),              patch.object(Store, "round", reviewed),              patch("preferences.workflow.Path.write_text", autospec=True,
+                   side_effect=Path.write_text) if False else patch("builtins.print"):
+            # A small chdir avoids writing test selection files into the checkout.
+            import os
+            previous = Path.cwd()
+            os.chdir(directory)
+            try:
+                chosen, feedback = select(config, 0, candidates, output, "/isaac", "Humanoid", "Qwen", "run")
+                self.assertEqual(chosen, 1)
+                self.assertIn("Better posture", feedback)
+                with patch("preferences.workflow.subprocess.run", side_effect=AssertionError("replayed")):
+                    self.assertEqual(select(config, 0, candidates, output, "/isaac",
+                                            "Humanoid", "Qwen", "run")[0], 1)
+                chosen, _ = select(config, 1, candidates, output, "/isaac", "Humanoid", "Qwen", "run")
+                self.assertEqual(chosen, 1)
+                self.assertEqual(json.loads(Path("preference_selection_iter1.json").read_text())["method"], "bt")
+            finally:
+                os.chdir(previous)
+
+
+if __name__ == "__main__":
+    unittest.main()

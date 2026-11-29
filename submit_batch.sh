@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:2
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=24G
+#SBATCH --mem=48G
 #SBATCH --time=12:00:00
 #SBATCH --output=log-eureka/eureka-%j.out
 
@@ -27,6 +27,7 @@ fi
 model=cyankiwi/Qwen3.8-27B-AWQ-INT4
 port=${QWEN_PORT:-8000}
 base_url="http://127.0.0.1:$port/v1"
+mkdir -p log-VLLM
 server_log="$PWD/log-VLLM/vllm-${SLURM_JOB_ID}.log"
 
 eval "$(conda shell.bash hook)"
@@ -58,8 +59,19 @@ until curl -fsS --max-time 2 "$base_url/models" >/dev/null 2>&1; do
 done
 
 conda activate eureka
+export EUREKA_PREFERENCE_DIR="${EUREKA_PREFERENCE_DIR:-$PWD/preference-data}"
+echo "If preferences are enabled, training waits at the configured boundaries."
+echo "Review from a separate VS Code terminal on Oscar (same shared filesystem):"
+echo "  cd $PWD/eureka"
+echo "  python -m preferences.server --data $EUREKA_PREFERENCE_DIR --port 8765"
+echo "Forward port 8765 from that VS Code session and open it in your browser."
+echo "Waiting retains this GPU allocation and counts against Slurm walltime."
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export CUDA_VISIBLE_DEVICES="$training_gpu"
+# Camera rendering uses Vulkan's ordinal, independent of CUDA visibility.
+if [[ "$training_gpu" =~ ^[0-9]+$ ]]; then
+    export EUREKA_GRAPHICS_DEVICE_ID="$training_gpu"
+fi
 cd eureka
 echo "Starting Eureka on GPU $training_gpu"
 python -c 'import isaacgym'

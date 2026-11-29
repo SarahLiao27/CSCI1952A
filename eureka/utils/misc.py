@@ -2,6 +2,7 @@ import subprocess
 import os
 import json
 import logging
+import time
 
 from utils.extract_task_code import file_to_string
 
@@ -32,7 +33,7 @@ def filter_traceback(s):
             return '\n'.join(filtered_lines)
     return ''  # Return an empty string if no Traceback is found
 
-def block_until_training(rl_filepath, log_status=False, iter_num=-1, response_id=-1):
+def block_until_training(rl_filepath, log_status=False, iter_num=-1, response_id=-1, process=None):
     # Ensure that the RL training has started before moving on
     while True:
         rl_log = file_to_string(rl_filepath)
@@ -42,6 +43,10 @@ def block_until_training(rl_filepath, log_status=False, iter_num=-1, response_id
             if log_status and "Traceback" in rl_log:
                 logging.info(f"Iteration {iter_num}: Code Run {response_id} execution error!")
             break
+        if process is not None and process.poll() is not None:
+            logging.warning("Training exited before startup. See %s", rl_filepath)
+            break
+        time.sleep(0.5)
 
 if __name__ == "__main__":
     print(get_freest_gpu())

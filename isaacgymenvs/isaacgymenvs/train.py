@@ -184,8 +184,11 @@ def launch_rlg_hydra(cfg: DictConfig):
         observers.append(wandb_observer)
 
     # dump config dict
-    exp_date = cfg.train.params.config.name + '-{date:%Y-%m-%d_%H-%M-%S}'.format(date=datetime.datetime.now())
-    experiment_dir = os.path.join('runs', exp_date)
+    train_config = rlg_config_dict['params']['config']
+    exp_date = train_config.get('full_experiment_name') or (
+        cfg.train.params.config.name + '-{date:%Y-%m-%d_%H-%M-%S}'.format(date=datetime.datetime.now())
+    )
+    experiment_dir = os.path.join(train_config.get('train_dir', 'runs'), exp_date)
     print("Network Directory:", Path.cwd() / experiment_dir / "nn")
     print("Tensorboard Directory:", Path.cwd() / experiment_dir / "summaries")
 
@@ -199,6 +202,13 @@ def launch_rlg_hydra(cfg: DictConfig):
     runner = build_runner(MultiObserver(observers))
     runner.load(rlg_config_dict)
     runner.reset()
+
+    if cfg.get("preference_record_dir"):
+        # Import after Isaac Gym has initialized its native libraries.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eureka"))
+        from preferences.rollout import record
+        record(runner, cfg)
+        return
 
     statistics = runner.run({
         'train': not cfg.test,

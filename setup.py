@@ -4,6 +4,7 @@ from setuptools import setup, find_packages
 INSTALL_REQUIRES = [
     "charset-normalizer",
     "matplotlib",
+    "imageio[ffmpeg]>=2.19,<3",
     "openai",
     'torch<=2.0.0',
     'numpy==1.20.0',

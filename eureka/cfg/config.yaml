@@ -19,7 +19,7 @@ suffix: Qwen  # suffix for generated task files
 iteration: 1 # how many iterations of Eureka to run
 sample: 3 # number of Eureka samples to generate per iteration
 max_iterations: 3000 # RL Policy training iterations (decrease this to make the feedback loop faster)
-max_parallel_training: 4 # simultaneous Isaac Gym processes per Eureka run
+max_parallel_training: 1 # simultaneous Isaac Gym processes per Eureka run
 num_eval: 5 # number of evaluation episodes to run for the final reward
 capture_video: False # whether to capture policy rollout videos
 
@@ -27,3 +27,16 @@ capture_video: False # whether to capture policy rollout videos
 use_wandb: False # whether to use wandb for logging
 wandb_username: "" # wandb username if logging with wandb
 wandb_project: "" # wandb project if logging with wandb
+# Shared preference collection and optional BT selection (Humanoid only).
+preferences:
+  resume_from: null # boundary checkpoint from an interrupted preference-enabled run
+  mode: none # none, once (after iteration 1), every_n, or bt
+  every_n: 1
+  data_dir: ${oc.env:EUREKA_PREFERENCE_DIR,preference-data} # relative to repository root
+  max_candidates: 3 # highest task-scoring candidates recorded each iteration
+  seeds: [123, 456] # identical evaluation starts for all candidates
+  graphics_device_id: ${oc.env:EUREKA_GRAPHICS_DEVICE_ID,0} # Vulkan ordinal; may differ from the CUDA-visible ordinal
+  rollout_steps: 300 # ends at the first terminal transition or this horizon
+  wait_timeout_seconds: 0 # 0 waits until labels arrive or Slurm ends the job
+  use_bt: true # model selects on iterations that do not request humans
+  min_bt_labels: 6 # task-score fallback until this many labels exist

@@ -6,3 +6,5 @@ isaacgym/
 isaacgymenvs/isaacgymenvs/
 log-VLLM/
 log-eureka/
+# Human review artifacts and shared preference dataset
+preference-data/

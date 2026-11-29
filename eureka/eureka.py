@@ -1,4 +1,5 @@
 import hydra
+from omegaconf import OmegaConf
 import numpy as np 
 import json
 import logging 
@@ -8,7 +9,10 @@ import re
 import subprocess
 from pathlib import Path
 import shutil
+import sys
 
+from preferences.metrics import read_metrics
+from preferences.workflow import select as preference_select
 from utils.local_llm import generate_rewards
 from utils.misc import * 
 from utils.file_utils import find_files_with_substring, load_tensorboard_logs
@@ -22,6 +26,21 @@ ISAAC_ROOT_DIR = f"{EUREKA_ROOT_DIR}/../isaacgymenvs/isaacgymenvs"
 def main(cfg):
     if cfg.max_parallel_training < 1:
         raise ValueError("max_parallel_training must be at least 1")
+
+    preferences = cfg.preferences
+    if preferences.mode not in ("none", "once", "every_n", "bt"):
+        raise ValueError("preferences.mode must be none, once, every_n, or bt")
+    if preferences.mode != "none":
+        if cfg.env.task != "Humanoid":
+            raise ValueError("Preference rollout features currently support env=humanoid")
+        if preferences.every_n < 1 or preferences.max_candidates < 2 or not preferences.seeds:
+            raise ValueError("Use every_n >= 1, max_candidates >= 2, and at least one rollout seed")
+        if len(set(preferences.seeds)) != len(preferences.seeds) or preferences.rollout_steps < 1:
+            raise ValueError("Rollout seeds must be unique and rollout_steps must be positive")
+        data_dir = Path(preferences.data_dir).expanduser()
+        if not data_dir.is_absolute():
+            data_dir = Path(EUREKA_ROOT_DIR).parent / data_dir
+        preferences.data_dir = str(data_dir.resolve())
 
     workspace_dir = Path.cwd()
     logging.info(f"Workspace: {workspace_dir}")
@@ -71,211 +90,218 @@ def main(cfg):
     max_success_reward_correlation_overall = DUMMY_FAILURE
     max_reward_code_path = None 
     
+    resume = None
+    start_iteration = 0
+    preference_run_id = workspace_dir.name
+    if preferences.resume_from and preferences.mode == "none":
+        raise ValueError("Resume requires an enabled preference mode")
+    if preferences.resume_from:
+        resume_path = Path(preferences.resume_from).expanduser()
+        if not resume_path.is_absolute():
+            resume_path = Path(EUREKA_ROOT_DIR).parent / resume_path
+        resume = json.loads(resume_path.read_text())
+        if resume["task"] != task or resume["suffix"] != suffix or resume["sample"] != cfg.sample:
+            raise ValueError("Resume requires the same task, suffix, and sample count")
+        if resume["preference_settings"] != {
+            key: value for key, value in OmegaConf.to_container(preferences).items()
+            if key not in ("resume_from", "wait_timeout_seconds", "graphics_device_id")
+        }:
+            raise ValueError("Resume requires the same preference settings")
+        start_iteration = resume["iteration"]
+        preference_run_id = resume["run_id"]
+        messages = resume["messages"]
+        max_successes = resume["max_successes"]
+        execute_rates = resume["execute_rates"]
+        max_successes_reward_correlation = resume["correlations"]
+        best_code_paths = resume["best_code_paths"]
+        max_success_overall = resume["best_score"]
+        max_success_reward_correlation_overall = resume["best_correlation"]
+        max_reward_code_path = resume["best_path"]
+        logging.info("Resuming completed candidate training from %s", resume_path)
+        if cfg.iteration <= start_iteration:
+            raise ValueError("iteration must include the paused round")
+
     # Eureka generation loop
-    for iter in range(cfg.iteration):
-        # Get Eureka response
-        logging.info(f"Iteration {iter}: Generating {cfg.sample} samples with {model}")
-        responses, usage = generate_rewards(
-            cfg.llm_base_url, model, messages, cfg.temperature, cfg.sample, cfg.llm_max_tokens
-        )
+    for iter in range(start_iteration, cfg.iteration):
+        if resume is not None and iter == start_iteration:
+            candidates = resume["candidates"]
+            responses = resume["responses"]
+        else:
+            # Get Eureka response
+            logging.info(f"Iteration {iter}: Generating {cfg.sample} samples with {model}")
+            responses, usage = generate_rewards(
+                cfg.llm_base_url, model, messages, cfg.temperature, cfg.sample, cfg.llm_max_tokens
+            )
 
-        if cfg.sample == 1:
-            logging.info(f"Iteration {iter}: LLM Output:\n%s", responses[0]["message"]["content"])
+            if cfg.sample == 1:
+                logging.info(f"Iteration {iter}: LLM Output:\n%s", responses[0]["message"]["content"])
 
-        logging.info(
-            "Iteration %s: Prompt Tokens: %s, Completion Tokens: %s, Total Tokens: %s",
-            iter, usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"],
-        )
+            logging.info(
+                "Iteration %s: Prompt Tokens: %s, Completion Tokens: %s, Total Tokens: %s",
+                iter, usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"],
+            )
 
-        code_runs = [] 
-        rl_runs = []
-        for response_id in range(cfg.sample):
-            if len(rl_runs) >= cfg.max_parallel_training:
-                rl_runs[-cfg.max_parallel_training].wait()
+            response_ids = []
+            rl_runs = []
+            for response_id in range(cfg.sample):
+                if len(rl_runs) >= cfg.max_parallel_training:
+                    rl_runs[-cfg.max_parallel_training].wait()
 
-            response_cur = responses[response_id]["message"]["content"]
-            logging.info(f"Iteration {iter}: Processing Code Run {response_id}")
+                response_cur = responses[response_id]["message"]["content"]
+                logging.info(f"Iteration {iter}: Processing Code Run {response_id}")
 
-            # Regex patterns to extract python code enclosed in LLM response
-            patterns = [
-                r'```python(.*?)```',
-                r'```(.*?)```',
-                r'"""(.*?)"""',
-                r'""(.*?)""',
-                r'"(.*?)"',
-            ]
-            for pattern in patterns:
-                code_string = re.search(pattern, response_cur, re.DOTALL)
-                if code_string is not None:
-                    code_string = code_string.group(1).strip()
-                    break
-            code_string = response_cur if not code_string else code_string
+                # Regex patterns to extract python code enclosed in LLM response
+                patterns = [
+                    r'```python(.*?)```',
+                    r'```(.*?)```',
+                    r'"""(.*?)"""',
+                    r'""(.*?)""',
+                    r'"(.*?)"',
+                ]
+                for pattern in patterns:
+                    code_string = re.search(pattern, response_cur, re.DOTALL)
+                    if code_string is not None:
+                        code_string = code_string.group(1).strip()
+                        break
+                code_string = response_cur if not code_string else code_string
 
-            # Remove unnecessary imports
-            lines = code_string.split("\n")
-            for i, line in enumerate(lines):
-                if line.strip().startswith("def "):
-                    code_string = "\n".join(lines[i:])
-                    
-            # Add the Eureka Reward Signature to the environment code
-            try:
-                gpt_reward_signature, input_lst = get_function_signature(code_string)
-            except Exception as e:
-                logging.info(f"Iteration {iter}: Code Run {response_id} cannot parse function signature!")
-                continue
-
-            code_runs.append(code_string)
-            reward_signature = [
-                f"self.rew_buf[:], self.rew_dict = {gpt_reward_signature}",
-                f"self.extras['gpt_reward'] = self.rew_buf.mean()",
-                f"for rew_state in self.rew_dict: self.extras[rew_state] = self.rew_dict[rew_state].mean()",
-            ]
-            indent = " " * 8
-            reward_signature = "\n".join([indent + line for line in reward_signature])
-            if "def compute_reward(self)" in task_code_string:
-                task_code_string_iter = task_code_string.replace("def compute_reward(self):", "def compute_reward(self):\n" + reward_signature)
-            elif "def compute_reward(self, actions)" in task_code_string:
-                task_code_string_iter = task_code_string.replace("def compute_reward(self, actions):", "def compute_reward(self, actions):\n" + reward_signature)
-            else:
-                raise NotImplementedError
-
-            # Save the new environment code when the output contains valid code string!
-            with open(output_file, 'w') as file:
-                file.writelines(task_code_string_iter + '\n')
-                file.writelines("from typing import Tuple, Dict" + '\n')
-                file.writelines("import math" + '\n')
-                file.writelines("import torch" + '\n')
-                file.writelines("from torch import Tensor" + '\n')
-                if "@torch.jit.script" not in code_string:
-                    code_string = "@torch.jit.script\n" + code_string
-                file.writelines(code_string + '\n')
-
-            with open(f"env_iter{iter}_response{response_id}_rewardonly.py", 'w') as file:
-                file.writelines(code_string + '\n')
-
-            # Copy the generated environment code to hydra output directory for bookkeeping
-            shutil.copy(output_file, f"env_iter{iter}_response{response_id}.py")
-
-            # Find the freest GPU to run GPU-accelerated RL
-            set_freest_gpu()
-            
-            # Execute the python file with flags
-            rl_filepath = f"env_iter{iter}_response{response_id}.txt"
-            with open(rl_filepath, 'w') as f:
-                process = subprocess.Popen(['python', '-u', f'{ISAAC_ROOT_DIR}/train.py',  
-                                            'hydra/output=subprocess',
-                                            f'task={task}{suffix}', f'wandb_activate={cfg.use_wandb}',
-                                            f'wandb_entity={cfg.wandb_username}', f'wandb_project={cfg.wandb_project}',
-                                            f'headless={not cfg.capture_video}', f'capture_video={cfg.capture_video}', 'force_render=False',
-                                            f'max_iterations={cfg.max_iterations}'],
-                                            stdout=f, stderr=f)
-            block_until_training(rl_filepath, log_status=True, iter_num=iter, response_id=response_id)
-            rl_runs.append(process)
-        
-        # Gather RL training results and construct reward reflection
-        code_feedbacks = []
-        contents = []
-        successes = []
-        reward_correlations = []
-        code_paths = []
-        
-        exec_success = False 
-        for response_id, (code_run, rl_run) in enumerate(zip(code_runs, rl_runs)):
-            rl_run.communicate()
-            rl_filepath = f"env_iter{iter}_response{response_id}.txt"
-            code_paths.append(f"env_iter{iter}_response{response_id}.py")
-            try:
-                with open(rl_filepath, 'r') as f:
-                    stdout_str = f.read() 
-            except: 
-                content = execution_error_feedback.format(traceback_msg="Code Run cannot be executed due to function signature error! Please re-write an entirely new reward function!")
-                content += code_output_tip
-                contents.append(content) 
-                successes.append(DUMMY_FAILURE)
-                reward_correlations.append(DUMMY_FAILURE)
-                continue
-
-            content = ''
-            traceback_msg = filter_traceback(stdout_str)
-
-            if traceback_msg == '':
-                # If RL execution has no error, provide policy statistics feedback
-                exec_success = True
-                lines = stdout_str.split('\n')
+                # Remove unnecessary imports
+                lines = code_string.split("\n")
                 for i, line in enumerate(lines):
-                    if line.startswith('Tensorboard Directory:'):
-                        break 
-                tensorboard_logdir = line.split(':')[-1].strip() 
-                tensorboard_logs = load_tensorboard_logs(tensorboard_logdir)
-                max_iterations = np.array(tensorboard_logs['gt_reward']).shape[0]
-                epoch_freq = max(int(max_iterations // 10), 1)
-                
-                content += policy_feedback.format(epoch_freq=epoch_freq)
-                
-                # Compute Correlation between Human-Engineered and LLM Rewards
-                if "gt_reward" in tensorboard_logs and "gpt_reward" in tensorboard_logs:
-                    gt_reward = np.array(tensorboard_logs["gt_reward"])
-                    gpt_reward = np.array(tensorboard_logs["gpt_reward"])
-                    reward_correlation = np.corrcoef(gt_reward, gpt_reward)[0, 1]
-                    reward_correlations.append(reward_correlation)
+                    if line.strip().startswith("def "):
+                        code_string = "\n".join(lines[i:])
+                    
+                # Add the Eureka Reward Signature to the environment code
+                try:
+                    gpt_reward_signature, input_lst = get_function_signature(code_string)
+                except Exception as e:
+                    logging.info(f"Iteration {iter}: Code Run {response_id} cannot parse function signature!")
+                    continue
 
-                # Add reward components log to the feedback
-                for metric in tensorboard_logs:
-                    if "/" not in metric:
-                        metric_cur = ['{:.2f}'.format(x) for x in tensorboard_logs[metric][::epoch_freq]]
-                        metric_cur_max = max(tensorboard_logs[metric])
-                        metric_cur_mean = sum(tensorboard_logs[metric]) / len(tensorboard_logs[metric])
-                        if "consecutive_successes" == metric:
-                            successes.append(metric_cur_max)
-                        metric_cur_min = min(tensorboard_logs[metric])
-                        if metric != "gt_reward" and metric != "gpt_reward":
-                            if metric != "consecutive_successes":
-                                metric_name = metric 
-                            else:
-                                metric_name = "task_score"
-                            content += f"{metric_name}: {metric_cur}, Max: {metric_cur_max:.2f}, Mean: {metric_cur_mean:.2f}, Min: {metric_cur_min:.2f} \n"                    
-                        else:
-                            # Provide ground-truth score when success rate not applicable
-                            if "consecutive_successes" not in tensorboard_logs:
-                                content += f"ground-truth score: {metric_cur}, Max: {metric_cur_max:.2f}, Mean: {metric_cur_mean:.2f}, Min: {metric_cur_min:.2f} \n"                    
-                code_feedbacks.append(code_feedback)
-                content += code_feedback  
-            else:
-                # Otherwise, provide execution traceback error feedback
-                successes.append(DUMMY_FAILURE)
-                reward_correlations.append(DUMMY_FAILURE)
-                content += execution_error_feedback.format(traceback_msg=traceback_msg)
+                response_ids.append(response_id)
+                reward_signature = [
+                    f"self.rew_buf[:], self.rew_dict = {gpt_reward_signature}",
+                    f"self.extras['gpt_reward'] = self.rew_buf.mean()",
+                    f"for rew_state in self.rew_dict: self.extras[rew_state] = self.rew_dict[rew_state].mean()",
+                ]
+                indent = " " * 8
+                reward_signature = "\n".join([indent + line for line in reward_signature])
+                if "def compute_reward(self)" in task_code_string:
+                    task_code_string_iter = task_code_string.replace("def compute_reward(self):", "def compute_reward(self):\n" + reward_signature)
+                elif "def compute_reward(self, actions)" in task_code_string:
+                    task_code_string_iter = task_code_string.replace("def compute_reward(self, actions):", "def compute_reward(self, actions):\n" + reward_signature)
+                else:
+                    raise NotImplementedError
 
-            content += code_output_tip
-            contents.append(content) 
+                # Save the new environment code when the output contains valid code string!
+                with open(output_file, 'w') as file:
+                    file.writelines(task_code_string_iter + '\n')
+                    file.writelines("from typing import Tuple, Dict" + '\n')
+                    file.writelines("import math" + '\n')
+                    file.writelines("import torch" + '\n')
+                    file.writelines("from torch import Tensor" + '\n')
+                    if "@torch.jit.script" not in code_string:
+                        code_string = "@torch.jit.script\n" + code_string
+                    file.writelines(code_string + '\n')
+
+                with open(f"env_iter{iter}_response{response_id}_rewardonly.py", 'w') as file:
+                    file.writelines(code_string + '\n')
+
+                # Copy the generated environment code to hydra output directory for bookkeeping
+                shutil.copy(output_file, f"env_iter{iter}_response{response_id}.py")
+
+                # Find the freest GPU to run GPU-accelerated RL
+                set_freest_gpu()
+            
+                # Execute the python file with flags
+                rl_filepath = f"env_iter{iter}_response{response_id}.txt"
+                with open(rl_filepath, 'w') as f:
+                    process = subprocess.Popen([sys.executable, '-u', f'{ISAAC_ROOT_DIR}/train.py',
+                                                'hydra/output=subprocess',
+                                                f'task={task}{suffix}', f'wandb_activate={cfg.use_wandb}',
+                                                f'wandb_entity={cfg.wandb_username}', f'wandb_project={cfg.wandb_project}',
+                                                f'headless={not cfg.capture_video}', f'capture_video={cfg.capture_video}', 'force_render=False',
+                                                f'max_iterations={cfg.max_iterations}'],
+                                                stdout=f, stderr=f)
+                block_until_training(rl_filepath, process=process, log_status=True, iter_num=iter, response_id=response_id)
+                rl_runs.append(process)
         
-        # Repeat the iteration if all code generation failed
-        if not exec_success and cfg.sample != 1:
+            # Keep original response IDs after parse failures and reject incomplete training.
+            candidates = []
+            for response_id, rl_run in zip(response_ids, rl_runs):
+                rl_run.communicate()
+                log_path = f"env_iter{iter}_response{response_id}.txt"
+                try:
+                    metrics, score, correlation = read_metrics(log_path, rl_run.returncode)
+                except (ValueError, OSError, KeyError) as exc:
+                    logging.warning("Iteration %s candidate %s rejected: %s", iter, response_id, exc)
+                    continue
+                epoch_freq = max(len(metrics.get("gt_reward", [])) // 5, 1)
+                content = policy_feedback.format(epoch_freq=epoch_freq)
+                for metric, values in metrics.items():
+                    if "/" in metric or metric in ("gt_reward", "gpt_reward"):
+                        continue
+                    name = "task_score" if metric == "consecutive_successes" else metric
+                    sampled = [f"{value:.2f}" for value in values[::epoch_freq][:5]]
+                    content += (f"{name}: {sampled}, Max: {np.max(values):.2f}, "
+                                f"Mean: {np.mean(values):.2f}, Min: {np.min(values):.2f} \n")
+                content += code_feedback + code_output_tip
+                candidates.append({
+                    "response_id": response_id, "score": score, "correlation": correlation,
+                    "content": content, "log_path": str(Path(log_path).resolve()),
+                    "code_path": str(Path(f"env_iter{iter}_response{response_id}.py").resolve()),
+                })
+
+        if not candidates:
             execute_rates.append(0.)
             max_successes.append(DUMMY_FAILURE)
             max_successes_reward_correlation.append(DUMMY_FAILURE)
             best_code_paths.append(None)
-            logging.info("All code generation failed! Repeat this iteration from the current message checkpoint!")
+            logging.info("All candidates failed. Inspect env_iter%s_response*.txt.", iter)
             continue
 
-        # Select the best code sample based on the success rate
-        best_sample_idx = np.argmax(np.array(successes))
-        best_content = contents[best_sample_idx]
-            
-        max_success = successes[best_sample_idx]
-        max_success_reward_correlation = reward_correlations[best_sample_idx]
-        execute_rate = np.sum(np.array(successes) >= 0.) / cfg.sample
+        if preferences.mode != "none":
+            state = {
+                "task": task, "suffix": suffix, "sample": cfg.sample, "iteration": iter,
+                "run_id": preference_run_id, "messages": messages, "candidates": candidates,
+                "responses": responses, "max_successes": max_successes,
+                "execute_rates": execute_rates, "correlations": max_successes_reward_correlation,
+                "best_code_paths": best_code_paths, "best_score": max_success_overall,
+                "best_correlation": max_success_reward_correlation_overall, "best_path": max_reward_code_path,
+                "preference_settings": {key: value for key, value in OmegaConf.to_container(preferences).items()
+                                        if key not in ("resume_from", "wait_timeout_seconds", "graphics_device_id")},
+            }
+            pending = workspace_dir / f"preference_checkpoint_iter{iter}.json"
+            temporary = pending.with_suffix(".tmp")
+            temporary.write_text(json.dumps(state, indent=2))
+            temporary.replace(pending)
+            logging.info("Preference boundary checkpoint: %s", pending)
 
-        # Update the best Eureka Output
-        if max_success > max_success_overall:
+        selected = max(range(len(candidates)), key=lambda i: candidates[i]["score"])
+        preference_feedback = ""
+        if preferences.mode != "none":
+            selected, preference_feedback = preference_select(
+                preferences, iter, candidates, output_file, ISAAC_ROOT_DIR,
+                task, suffix, preference_run_id,
+            )
+        winner = candidates[selected]
+        best_sample_idx = winner["response_id"]
+        best_content = winner["content"] + "\n" + preference_feedback
+        max_success = winner["score"]
+        max_success_reward_correlation = winner["correlation"]
+        execute_rate = len(candidates) / cfg.sample
+
+        # Preference scores from changing models are not comparable across rounds.
+        # In preference mode, keep the latest round's chosen reward for final evaluation.
+        if preferences.mode != "none" or max_success > max_success_overall:
             max_success_overall = max_success
             max_success_reward_correlation_overall = max_success_reward_correlation
-            max_reward_code_path = code_paths[best_sample_idx]
+            max_reward_code_path = winner["code_path"]
 
         execute_rates.append(execute_rate)
         max_successes.append(max_success)
         max_successes_reward_correlation.append(max_success_reward_correlation)
-        best_code_paths.append(code_paths[best_sample_idx])
+        best_code_paths.append(winner["code_path"])
 
         logging.info(f"Iteration {iter}: Max Success: {max_success}, Execute Rate: {execute_rate}, Max Success Reward Correlation: {max_success_reward_correlation}")
         logging.info(f"Iteration {iter}: Best Generation ID: {best_sample_idx}")
@@ -298,6 +324,7 @@ def main(cfg):
 
         fig.tight_layout(pad=3.0)
         plt.savefig('summary.png')
+        plt.close(fig)
         np.savez('summary.npz', max_successes=max_successes, execute_rates=execute_rates, best_code_paths=best_code_paths, max_successes_reward_correlation=max_successes_reward_correlation)
 
         if len(messages) == 2:
@@ -318,6 +345,10 @@ def main(cfg):
         logging.info("Please double check the output env_iter*_response*.txt files for repeating errors!")
         exit()
     logging.info(f"Task: {task}, Max Training Success {max_success_overall}, Correlation {max_success_reward_correlation_overall}, Best Reward Code Path: {max_reward_code_path}")
+    if cfg.num_eval == 0:
+        shutil.copy(max_reward_code_path, output_file)
+        logging.info("Final evaluation skipped (num_eval=0).")
+        return
     logging.info(f"Evaluating best reward code {cfg.num_eval} times")
     shutil.copy(max_reward_code_path, output_file)
     
@@ -331,7 +362,7 @@ def main(cfg):
         # Execute the python file with flags
         rl_filepath = f"reward_code_eval{i}.txt"
         with open(rl_filepath, 'w') as f:
-            process = subprocess.Popen(['python', '-u', f'{ISAAC_ROOT_DIR}/train.py',  
+            process = subprocess.Popen([sys.executable, '-u', f'{ISAAC_ROOT_DIR}/train.py',
                                         'hydra/output=subprocess',
                                         f'task={task}{suffix}', f'wandb_activate={cfg.use_wandb}',
                                         f'wandb_entity={cfg.wandb_username}', f'wandb_project={cfg.wandb_project}',
@@ -339,7 +370,7 @@ def main(cfg):
                                         ],
                                         stdout=f, stderr=f)
 
-        block_until_training(rl_filepath)
+        block_until_training(rl_filepath, process=process)
         eval_runs.append(process)
 
     reward_code_final_successes = []
@@ -349,20 +380,13 @@ def main(cfg):
         rl_filepath = f"reward_code_eval{i}.txt"
         with open(rl_filepath, 'r') as f:
             stdout_str = f.read() 
-        lines = stdout_str.split('\n')
-        for i, line in enumerate(lines):
-            if line.startswith('Tensorboard Directory:'):
-                break 
-        tensorboard_logdir = line.split(':')[-1].strip() 
-        tensorboard_logs = load_tensorboard_logs(tensorboard_logdir)
-        max_success = max(tensorboard_logs['consecutive_successes'])
+        try:
+            _, max_success, correlation = read_metrics(rl_filepath, rl_run.returncode)
+        except (ValueError, OSError, KeyError) as exc:
+            logging.warning("Final evaluation %s rejected: %s", i, exc)
+            continue
         reward_code_final_successes.append(max_success)
-
-        if "gt_reward" in tensorboard_logs and "gpt_reward" in tensorboard_logs:
-            gt_reward = np.array(tensorboard_logs["gt_reward"])
-            gpt_reward = np.array(tensorboard_logs["gpt_reward"])
-            reward_correlation = np.corrcoef(gt_reward, gpt_reward)[0, 1]
-            reward_code_correlations_final.append(reward_correlation)
+        reward_code_correlations_final.append(correlation)
 
     logging.info(f"Final Success Mean: {np.mean(reward_code_final_successes)}, Std: {np.std(reward_code_final_successes)}, Raw: {reward_code_final_successes}")
     logging.info(f"Final Correlation Mean: {np.mean(reward_code_correlations_final)}, Std: {np.std(reward_code_correlations_final)}, Raw: {reward_code_correlations_final}")

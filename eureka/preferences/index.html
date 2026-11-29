@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Eureka • Trajectory review</title>
+<style>
+:root{font-family:Inter,system-ui,sans-serif;color:#e6edf4;background:#10151b;font-size:16px}
+*{box-sizing:border-box}body{margin:0}main{max-width:1280px;margin:auto;padding:32px}
+header,.toolbar,.actions{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+header{border-bottom:1px solid #32404d;padding-bottom:24px}h1{font-size:1.8rem;letter-spacing:-.035em;margin:8px 0}
+.eyebrow{color:#67dbb5;font-weight:600}p{color:#aab9c8;line-height:1.6}.toolbar{margin:24px 0}
+label{display:grid;gap:8px;font-size:.9rem;color:#b8c6d4}input,select,textarea,button{font:inherit;border-radius:8px}
+input,select,textarea{background:#1c2530;border:1px solid #465567;color:#fff;padding:12px}select{max-width:420px}
+.videos{display:grid;grid-template-columns:1fr 1fr;gap:20px}.card{border:1px solid #354455;border-radius:12px;overflow:hidden;background:#18212a}
+.card h2{font-size:1rem;margin:16px}video{width:100%;display:block;background:black;aspect-ratio:4/3}
+button{padding:12px 20px;cursor:pointer;background:#253242;color:white;border:1px solid #53677d}
+button:hover{border-color:#67dbb5}button:disabled{opacity:.4;cursor:default}button.selected{background:#214c43;border:2px solid #67dbb5}
+.primary{background:#67dbb5;color:#10271e;border-color:#67dbb5;font-weight:700}
+.choices{display:flex;gap:12px;margin:24px 0}.choices button{flex:1}textarea{width:100%;min-height:90px;resize:vertical}
+.actions{margin-top:20px}.muted{color:#aab9c8;font-size:.9rem}#status{min-height:24px;color:#80e4c1}
+#empty{border:1px dashed #465567;padding:48px;text-align:center;border-radius:12px}a{color:#80e4c1}
+#progress{font-variant-numeric:tabular-nums}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #a3d1ff}
+@media(max-width:700px){main{padding:20px}.videos{grid-template-columns:1fr}select{max-width:100%}.choices{flex-wrap:wrap}}
+</style>
+</head>
+<body><main>
+<header><div><div class="eyebrow">Eureka</div><h1>Trajectory review</h1><p>Which rollout shows better fast, controlled, upright running?</p></div>
+<label>Reviewer ID<input id="reviewer" maxlength="100" placeholder="Choose a consistent ID" autocomplete="off"></label></header>
+<div class="toolbar"><label>Review round<select id="round"></select></label><span id="progress"></span><a href="/api/export" download="preferences.json">Export dataset</a></div>
+<div id="empty">Waiting for recorded rollouts. This page checks for new rounds automatically.</div>
+<section id="review" hidden>
+<p id="pair-label" class="muted"></p>
+<div class="videos"><div class="card"><h2>Rollout A</h2><video id="a" controls playsinline preload="metadata"></video></div>
+<div class="card"><h2>Rollout B</h2><video id="b" controls playsinline preload="metadata"></video></div></div>
+<div class="toolbar"><button id="play">Restart and play both</button><span class="muted">Review the complete clips before choosing.</span></div>
+<div class="choices" role="group" aria-label="Preference">
+<button data-choice="a" aria-pressed="false">Prefer A</button><button data-choice="tie" aria-pressed="false">Tie</button><button data-choice="b" aria-pressed="false">Prefer B</button></div>
+<label>Comment <span class="muted">Optional. Describe what influenced your decision.</span><textarea id="comment" maxlength="4000"></textarea></label>
+<div class="actions"><div><button id="back">Previous</button> <button id="next">Next</button></div><button id="save" class="primary">Save preference</button><button id="finish">Finish round and resume training</button></div>
+</section><p id="status" role="status" aria-live="polite"></p>
+<p class="muted">Labels and comments are saved in the shared dataset. Finishing a round locks its labels. A tied candidate ranking uses a stable candidate-ID tie break.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let state={rounds:[],pairs:[]}, roundId="", index=0, choice=null, dirty=false;
+$("reviewer").value=localStorage.getItem("eureka-reviewer")||"";
+function pairs(){return state.pairs.filter(p=>p.round_id===roundId)}
+function current(){return pairs()[index]}
+function choose(value){choice=value;document.querySelectorAll("[data-choice]").forEach(b=>{
+b.classList.toggle("selected",b.dataset.choice===value);b.setAttribute("aria-pressed",String(b.dataset.choice===value))})}
+function draw(){
+const ps=pairs(), round=state.rounds.find(r=>r.id===roundId), p=ps[index];
+$("empty").hidden=!!p;$("review").hidden=!p;
+if(!p)return;
+$("progress").textContent=ps.filter(p=>p.choice).length+" / "+ps.length+" labeled by you · "+round.status;
+$("pair-label").textContent="Comparison "+(index+1)+" of "+ps.length;
+for(const side of ["a","b"]){const src="/media/"+encodeURIComponent(p[side]);if($(side).getAttribute("src")!==src)$(side).src=src}
+choose(p.choice||null);$("comment").value=p.comment||"";dirty=false;
+$("back").disabled=index===0;$("next").disabled=index===ps.length-1;
+const closed=round.status!=="pending";
+$("save").disabled=closed;$("finish").disabled=closed;
+document.querySelectorAll("[data-choice]").forEach(b=>b.disabled=closed);$("comment").disabled=closed;
+}
+async function refresh(force=false){
+try{
+const response=await fetch("/api/state?reviewer="+encodeURIComponent($("reviewer").value));
+if(!response.ok)throw Error("Could not load review rounds");
+state=await response.json();
+if(!state.rounds.some(r=>r.id===roundId))roundId=state.rounds[0]?.id||"";
+$("round").replaceChildren(...state.rounds.map(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.id+" · "+r.status;return o}));
+$("round").value=roundId;
+if(!dirty||force)draw();
+}catch(e){$("status").textContent=e.message}
+}
+async function post(path,body){
+const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Preference-UI":"1"},body:JSON.stringify(body)});
+const data=await r.json();if(!r.ok)throw Error(data.error||"Could not save");return data;
+}
+document.querySelectorAll("[data-choice]").forEach(b=>b.onclick=()=>{choose(b.dataset.choice);dirty=true});
+$("comment").oninput=()=>dirty=true;
+$("reviewer").onchange=()=>{localStorage.setItem("eureka-reviewer",$("reviewer").value);index=0;dirty=false;refresh()};
+$("round").onchange=()=>{if(dirty&&!confirm("Discard unsaved changes?")){$("round").value=roundId;return}roundId=$("round").value;index=0;draw()};
+function move(delta){if(dirty&&!confirm("Discard unsaved changes?"))return;index+=delta;draw()}
+$("back").onclick=()=>move(-1);$("next").onclick=()=>move(1);
+$("play").onclick=()=>{for(const s of ["a","b"]){$(s).currentTime=0;$(s).play().catch(e=>$("status").textContent=e.message)}};
+$("save").onclick=async()=>{
+if(!$("reviewer").value.trim()||!choice){$("status").textContent="Enter a reviewer ID and select A, B, or Tie.";return}
+$("save").disabled=true;
+try{await post("/api/vote",{pair_id:current().id,annotator:$("reviewer").value,choice,comment:$("comment").value});
+dirty=false;await refresh(true);$("status").textContent="Preference saved.";
+if(index<pairs().length-1){index++;draw()}
+}catch(e){$("status").textContent=e.message}finally{$("save").disabled=state.rounds.find(r=>r.id===roundId)?.status!=="pending"}
+};
+$("finish").onclick=async()=>{
+if(dirty){$("status").textContent="Save your current preference first.";return}
+if(!confirm("Close this round and let Eureka continue?"))return;
+try{await post("/api/finish",{round_id:roundId});await refresh(true);$("status").textContent="Round complete. Eureka will pick up the result."}
+catch(e){$("status").textContent=e.message}
+};
+refresh();setInterval(()=>{if(!dirty)refresh()},10000);
+</script></body></html>
