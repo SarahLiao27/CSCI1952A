@@ -207,10 +207,11 @@ evaluation rollouts, one environment at a time, recorded until the first termina
 step or `preferences.rollout_steps=300`.
 
 Recording uses a headless Isaac Gym camera sensor, not a desktop screen grab.
-Vulkan and the NVIDIA graphics driver must work on the compute node. The batch
-script selects the training GPU's Vulkan ordinal when the Slurm GPU IDs are
-numeric. For manual runs, set `preferences.graphics_device_id=1` if the training
-GPU is physical GPU 1; Vulkan ordinals can differ from CUDA-visible ordinals.
+Vulkan and the NVIDIA graphics driver must work on the compute node. Camera
+playback defaults to graphics device 0 when the process has a single CUDA-visible
+GPU. Do not derive this ordinal from the physical GPU index in
+`CUDA_VISIBLE_DEVICES`. GPU/Vulkan enumeration may still require a site-specific
+override through `preferences.graphics_device_id`.
 Check `preference-data/rollouts/*/playback.log` if recording fails.
 
 Three candidates and two seeds yield six comparisons: each candidate pair is

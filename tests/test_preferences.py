@@ -154,6 +154,42 @@ class PreferenceTests(unittest.TestCase):
         finally:
             os.chdir(previous)
 
+    def test_rollout_initializes_actions_before_observations(self):
+        import importlib.util
+        import sys
+
+        class Initialized(Exception):
+            pass
+
+        env = SimpleNamespace(
+            num_envs=1, envs=[object()], device="cpu", gym=Mock(),
+            reset_idx=Mock(), zero_actions=lambda: np.zeros((1, 21)),
+        )
+        env.gym.create_camera_sensor.return_value = 0
+
+        def pre_step(actions):
+            env.actions = actions
+
+        def observations():
+            self.assertTrue(hasattr(env, "actions"))
+            np.testing.assert_equal(env.actions, np.zeros((1, 21)))
+            raise Initialized()
+
+        env.pre_physics_step = pre_step
+        env.compute_observations = observations
+        player = SimpleNamespace(env=env, restore=Mock())
+        runner = SimpleNamespace(create_player=lambda: player)
+        fake_gymapi = SimpleNamespace(CameraProperties=lambda: SimpleNamespace())
+        fake_torch = SimpleNamespace(tensor=lambda *args, **kwargs: args[0], long="long")
+        spec = importlib.util.spec_from_file_location("rollout_under_test", "eureka/preferences/rollout.py")
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"isaacgym": SimpleNamespace(gymapi=fake_gymapi),
+                                      "torch": fake_torch}):
+            spec.loader.exec_module(module)
+            with self.assertRaises(Initialized):
+                module.record(runner, SimpleNamespace(
+                    checkpoint="test.pth", preference_record_dir=self.temp.name))
+
     def test_workflow_gate_bt_and_resume_without_replaying(self):
         directory = Path(self.temp.name)
         code = directory / "reward.py"
@@ -171,6 +207,7 @@ class PreferenceTests(unittest.TestCase):
             use_bt=True, min_bt_labels=1, graphics_device_id=0,
         )
         def playback(command, **kwargs):
+            self.assertIn("graphics_device_id=0", command)
             folder = Path(next(x.split("=", 1)[1] for x in command
                                if x.startswith("+preference_record_dir=")))
             value = 1 if "candidate-001" in str(folder) else 0

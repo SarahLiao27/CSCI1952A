@@ -23,6 +23,8 @@ def record(runner, cfg):
     if camera < 0:
         raise RuntimeError("Camera creation failed. Check Vulkan and graphics_device_id.")
     env.reset_idx(torch.tensor([0], device=env.device, dtype=torch.long))
+    # Humanoid creates self.actions in pre_physics_step, and observations read it.
+    env.pre_physics_step(env.zero_actions())
     env.compute_observations()
     observation = player.env_reset(env)
     player.get_batch_size(observation, 1)

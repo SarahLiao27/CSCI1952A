@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:2
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=48G
+#SBATCH --mem=24G
 #SBATCH --time=12:00:00
 #SBATCH --output=log-eureka/eureka-%j.out
 
@@ -68,10 +68,8 @@ echo "Forward port 8765 from that VS Code session and open it in your browser."
 echo "Waiting retains this GPU allocation and counts against Slurm walltime."
 export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export CUDA_VISIBLE_DEVICES="$training_gpu"
-# Camera rendering uses Vulkan's ordinal, independent of CUDA visibility.
-if [[ "$training_gpu" =~ ^[0-9]+$ ]]; then
-    export EUREKA_GRAPHICS_DEVICE_ID="$training_gpu"
-fi
+# Each child sees one CUDA device. Start camera playback with ordinal 0.
+export EUREKA_GRAPHICS_DEVICE_ID="${EUREKA_GRAPHICS_DEVICE_ID:-0}"
 cd eureka
 echo "Starting Eureka on GPU $training_gpu"
 python -c 'import isaacgym'

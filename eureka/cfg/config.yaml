@@ -35,7 +35,7 @@ preferences:
   data_dir: ${oc.env:EUREKA_PREFERENCE_DIR,preference-data} # relative to repository root
   max_candidates: 3 # highest task-scoring candidates recorded each iteration
   seeds: [123, 456] # identical evaluation starts for all candidates
-  graphics_device_id: ${oc.env:EUREKA_GRAPHICS_DEVICE_ID,0} # Vulkan ordinal; may differ from the CUDA-visible ordinal
+  graphics_device_id: ${oc.env:EUREKA_GRAPHICS_DEVICE_ID,0} # camera device ordinal; default 0 with one visible GPU
   rollout_steps: 300 # ends at the first terminal transition or this horizon
   wait_timeout_seconds: 0 # 0 waits until labels arrive or Slurm ends the job
   use_bt: true # model selects on iterations that do not request humans
