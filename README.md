@@ -198,9 +198,12 @@ new rounds automatically.
 
 ## Recording, selection, and BT
 
-Each enabled iteration records the **top three valid candidates by task score**,
+Each enabled iteration records the **top three new valid candidates by task score**,
 or fewer if fewer trained successfully. Change this with
-`preferences.max_candidates=3`. Every recorded candidate is replayed from its
+`preferences.max_candidates=3`. With `preferences.include_previous_winner=true`
+(the default), the previous iteration's selected policy also competes. Its saved
+checkpoint and matching clips are reused; recording settings that differ create
+new versioned clips. Set this option false to compare only new candidates. Every recorded candidate is replayed from its
 saved best checkpoint (or latest checkpoint if no best was saved) using the same
 seeds, by default `preferences.seeds=[123,456]`. These are fresh deterministic
 evaluation rollouts, one environment at a time, recorded for `preferences.rollout_steps=300` steps (about five seconds at
@@ -214,11 +217,14 @@ GPU. Do not derive this ordinal from the physical GPU index in
 override through `preferences.graphics_device_id`.
 Check `preference-data/rollouts/*/playback.log` if recording fails.
 
-Three candidates and two seeds yield six comparisons: each candidate pair is
-compared at each seed, with A/B ordering alternated and candidate metrics hidden.
-Humans select the winner by mean pairwise preference score (win=1, tie=0.5).
-Each pair has equal weight even if reviewer counts differ. Tied candidates use
-stable candidate-ID order. With only one recorded candidate, the run continues
+Three new candidates and two seeds yield six comparisons in the first round.
+Later rounds add the previous winner, giving four candidates and twelve
+comparisons. Every candidate pair is compared at each seed, with A/B ordering
+alternated and candidate metrics hidden. Humans select the winner by mean
+pairwise preference score (win=1, tie=0.5). Each pair has equal weight even if
+reviewer counts differ. Ties retain the previous winner when it is among the
+highest-scoring candidates, then use stable candidate-ID order. The incumbent
+can win repeatedly; all-new-candidate failure retains it without a labeling gate. With only one recorded candidate, the run continues
 without a labeling gate and logs task-score selection.
 
 After human review, a regularized **linear Bradley–Terry model** is fitted to
@@ -228,10 +234,11 @@ height, root velocities, planar speed, uprightness, angular speed, and action
 energy, plus mean episode length as a fraction of the clip and terminations per second. It uses neither candidate
 IDs nor task scores as input. Ties are soft targets of 0.5.
 
-On iterations without human review, BT selects among the recorded shortlist
+On iterations without human review, BT selects among the new recorded shortlist
+and previous winner using one frozen model version
 once at least `preferences.min_bt_labels=6` labels exist; otherwise selection
-falls back to task score. Model versions and the selection method are saved in
-`preference_selection_iter*.json`. Comments are saved verbatim and a bounded
+falls back to task score across the same participants. Model versions, task/BT/human scores, incumbent participation, and the winner's
+original iteration and candidate ID are saved in `preference_selection_iter*.json`. Comments are saved verbatim and a bounded
 excerpt is sent to Qwen as behavioral feedback. Comments are not BT features.
 
 Preference-enabled runs advance the **selected winner from each round**, and
@@ -275,7 +282,12 @@ sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
 ```
 
 Replace `RUN` with the original timestamp. Keep the original output directory,
-checkpoints, and shared dataset. Resume reuses completed candidate training and
+checkpoints, and shared dataset. Boundary checkpoints also retain the incumbent's
+reward code, checkpoint, original Qwen response, training feedback, and trajectory
+IDs. Published review rounds keep their original participants and comparisons on
+resume. Legacy checkpoints without incumbent state start carrying the selected
+winner after their next completed selection; existing labels and completed rounds
+remain intact. Resume reuses completed candidate training and
 registered rollouts at that boundary. Complete unregistered artifacts are also
 recovered after validating metadata, transition shapes, and video frame counts.
 Dedicated recording subprocesses exit after closing output files, avoiding

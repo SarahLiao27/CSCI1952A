@@ -39,6 +39,13 @@ class Store:
                 );
             """)
 
+            # Existing shared datasets retain their rounds, votes, and models.
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(rounds)")}
+            for name in ("incumbent", "participants", "scores"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE rounds ADD COLUMN {name} TEXT")
+
     @contextmanager
     def connect(self):
         # Rollback journal supports a shared Oscar filesystem. No WAL sidecar.
@@ -59,12 +66,15 @@ class Store:
                  json.dumps(record["metadata"])),
             )
 
-    def create_round(self, round_id, task, iteration, pairs):
+    def create_round(self, round_id, task, iteration, pairs, incumbent=None, participants=None):
         if not pairs:
             raise ValueError("At least one trajectory pair is required")
         with self.connect() as db:
-            db.execute("INSERT INTO rounds(id,task,iteration) VALUES (?,?,?)",
-                       (round_id, task, iteration))
+            db.execute(
+                "INSERT INTO rounds(id,task,iteration,incumbent,participants) VALUES (?,?,?,?,?)",
+                (round_id, task, iteration, incumbent,
+                 json.dumps(participants) if participants is not None else None),
+            )
             db.executemany("INSERT INTO pairs(round_id,a,b) VALUES (?,?,?)",
                            [(round_id, a, b) for a, b in pairs])
 
@@ -92,6 +102,9 @@ class Store:
         with self.connect() as db:
             # Block votes while we check completeness and close the round.
             db.execute("UPDATE rounds SET status=status WHERE id=?", (round_id,))
+            round_state = db.execute("SELECT * FROM rounds WHERE id=?", (round_id,)).fetchone()
+            if round_state is not None and round_state["status"] == "complete":
+                return round_state["winner"]
             pairs = db.execute("SELECT * FROM pairs WHERE round_id=?", (round_id,)).fetchall()
             if not pairs:
                 raise ValueError("Round not found")
@@ -112,9 +125,14 @@ class Store:
                         for v in votes
                     ) / len(votes)
                     counts[candidate] += 1
-            winner = max(sorted(scores), key=lambda c: scores[c] / counts[c])
-            db.execute("UPDATE rounds SET status='complete',winner=? WHERE id=?",
-                       (winner, round_id))
+            scores = {candidate: total / counts[candidate] for candidate, total in scores.items()}
+            best = max(scores.values())
+            tied = sorted(candidate for candidate, value in scores.items()
+                          if abs(value - best) <= 1e-12)
+            incumbent = round_state["incumbent"]
+            winner = incumbent if incumbent in tied else tied[0]
+            db.execute("UPDATE rounds SET status='complete',winner=?,scores=? WHERE id=?",
+                       (winner, json.dumps(scores), round_id))
             return winner
 
     def round(self, round_id):
@@ -154,3 +172,8 @@ class Store:
                 if payload.get("schema") == FEATURE_SCHEMA:
                     return row["id"], payload
             return None, None
+
+    def model(self, model_id):
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM models WHERE id=?", (model_id,)).fetchone()
+            return json.loads(row["payload"]) if row else None

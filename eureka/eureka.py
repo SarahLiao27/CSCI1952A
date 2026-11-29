@@ -90,6 +90,7 @@ def main(cfg):
     max_success_reward_correlation_overall = DUMMY_FAILURE
     max_reward_code_path = None 
     
+    incumbent = None
     resume = None
     start_iteration = 0
     preference_run_id = workspace_dir.name
@@ -102,13 +103,16 @@ def main(cfg):
         resume = json.loads(resume_path.read_text())
         if resume["task"] != task or resume["suffix"] != suffix or resume["sample"] != cfg.sample:
             raise ValueError("Resume requires the same task, suffix, and sample count")
-        if resume["preference_settings"] != {
+        saved_settings = dict(resume["preference_settings"])
+        saved_settings.setdefault("include_previous_winner", True)
+        if saved_settings != {
             key: value for key, value in OmegaConf.to_container(preferences).items()
             if key not in ("resume_from", "wait_timeout_seconds", "graphics_device_id")
         }:
             raise ValueError("Resume requires the same preference settings")
         start_iteration = resume["iteration"]
         preference_run_id = resume["run_id"]
+        incumbent = resume.get("incumbent")
         messages = resume["messages"]
         max_successes = resume["max_successes"]
         execute_rates = resume["execute_rates"]
@@ -252,7 +256,15 @@ def main(cfg):
                     "code_path": str(Path(f"env_iter{iter}_response{response_id}.py").resolve()),
                 })
 
-        if not candidates:
+        # Old boundary checkpoints carry current response IDs but no incumbent.
+        for candidate in candidates:
+            candidate.setdefault("response_text", responses[candidate["response_id"]]["message"]["content"])
+            candidate.setdefault("iteration", iter + 1)
+            candidate.setdefault("run_id", preference_run_id)
+
+        retain_incumbent = (preferences.mode != "none" and
+                            preferences.include_previous_winner and incumbent is not None)
+        if not candidates and not retain_incumbent:
             execute_rates.append(0.)
             max_successes.append(DUMMY_FAILURE)
             max_successes_reward_correlation.append(DUMMY_FAILURE)
@@ -264,7 +276,7 @@ def main(cfg):
             state = {
                 "task": task, "suffix": suffix, "sample": cfg.sample, "iteration": iter,
                 "run_id": preference_run_id, "messages": messages, "candidates": candidates,
-                "responses": responses, "max_successes": max_successes,
+                "responses": responses, "incumbent": incumbent, "max_successes": max_successes,
                 "execute_rates": execute_rates, "correlations": max_successes_reward_correlation,
                 "best_code_paths": best_code_paths, "best_score": max_success_overall,
                 "best_correlation": max_success_reward_correlation_overall, "best_path": max_reward_code_path,
@@ -277,14 +289,15 @@ def main(cfg):
             temporary.replace(pending)
             logging.info("Preference boundary checkpoint: %s", pending)
 
-        selected = max(range(len(candidates)), key=lambda i: candidates[i]["score"])
         preference_feedback = ""
         if preferences.mode != "none":
-            selected, preference_feedback = preference_select(
+            winner, preference_feedback = preference_select(
                 preferences, iter, candidates, output_file, ISAAC_ROOT_DIR,
-                task, suffix, preference_run_id,
+                task, suffix, preference_run_id, incumbent=incumbent,
             )
-        winner = candidates[selected]
+            incumbent = winner
+        else:
+            winner = max(candidates, key=lambda candidate: candidate["score"])
         best_sample_idx = winner["response_id"]
         best_content = winner["content"] + "\n" + preference_feedback
         max_success = winner["score"]
@@ -304,8 +317,9 @@ def main(cfg):
         best_code_paths.append(winner["code_path"])
 
         logging.info(f"Iteration {iter}: Max Success: {max_success}, Execute Rate: {execute_rate}, Max Success Reward Correlation: {max_success_reward_correlation}")
-        logging.info(f"Iteration {iter}: Best Generation ID: {best_sample_idx}")
-        logging.info(f"Iteration {iter}: LLM Output Content:\n" +  responses[best_sample_idx]["message"]["content"] + "\n")
+        logging.info("Iteration %s: Selected generation %s from iteration %s",
+                     iter, best_sample_idx, winner["iteration"])
+        logging.info(f"Iteration {iter}: LLM Output Content:\n" +  winner["response_text"] + "\n")
         logging.info(f"Iteration {iter}: User Content:\n" + best_content + "\n")
             
         # Plot the success rate
@@ -328,11 +342,11 @@ def main(cfg):
         np.savez('summary.npz', max_successes=max_successes, execute_rates=execute_rates, best_code_paths=best_code_paths, max_successes_reward_correlation=max_successes_reward_correlation)
 
         if len(messages) == 2:
-            messages += [{"role": "assistant", "content": responses[best_sample_idx]["message"]["content"]}]
+            messages += [{"role": "assistant", "content": winner["response_text"]}]
             messages += [{"role": "user", "content": best_content}]
         else:
             assert len(messages) == 4
-            messages[-2] = {"role": "assistant", "content": responses[best_sample_idx]["message"]["content"]}
+            messages[-2] = {"role": "assistant", "content": winner["response_text"]}
             messages[-1] = {"role": "user", "content": best_content}
 
         # Save dictionary as JSON file

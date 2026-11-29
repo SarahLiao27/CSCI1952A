@@ -38,7 +38,7 @@ button:hover{border-color:#67dbb5}button:disabled{opacity:.4;cursor:default}butt
 <label>Comment <span class="muted">Optional. Describe what influenced your decision.</span><textarea id="comment" maxlength="4000"></textarea></label>
 <div class="actions"><div><button id="back">Previous</button> <button id="next">Next</button></div><button id="save" class="primary">Save preference</button><button id="finish">Finish round and resume training</button></div>
 </section><p id="status" role="status" aria-live="polite"></p>
-<p class="muted">Labels and comments are saved in the shared dataset. Finishing a round locks its labels. A tied candidate ranking uses a stable candidate-ID tie break.</p>
+<p class="muted">Labels and comments are saved in the shared dataset. Finishing a round locks its labels. A tied candidate ranking retains the previous winner when present, then uses stable candidate-ID order.</p>
 </main>
 <script>
 const $=id=>document.getElementById(id);

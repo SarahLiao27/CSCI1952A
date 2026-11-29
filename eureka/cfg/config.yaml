@@ -33,7 +33,8 @@ preferences:
   mode: none # none, once (after iteration 1), every_n, or bt
   every_n: 1
   data_dir: ${oc.env:EUREKA_PREFERENCE_DIR,preference-data} # relative to repository root
-  max_candidates: 3 # highest task-scoring candidates recorded each iteration
+  max_candidates: 3 # new task-scoring candidates recorded each iteration
+  include_previous_winner: true # previous selected policy also competes
   seeds: [123, 456] # identical evaluation starts for all candidates
   graphics_device_id: ${oc.env:EUREKA_GRAPHICS_DEVICE_ID,0} # camera device ordinal; default 0 with one visible GPU
   rollout_steps: 300 # fixed clip horizon; about 5 seconds at 60 Hz, resetting after falls

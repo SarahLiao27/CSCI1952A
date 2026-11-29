@@ -1,4 +1,5 @@
 """Pause gates and model-assisted selection for Eureka rounds."""
+import hashlib
 import itertools
 import json
 import logging
@@ -17,119 +18,198 @@ from .artifacts import load_rollout
 from .store import FEATURE_SCHEMA, Store
 
 
+ARTIFACT_ERRORS = (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile)
+
+
 def human_round(config, iteration):
     return config.mode == "once" and iteration == 0 or (
         config.mode == "every_n" and (iteration + 1) % config.every_n == 0
     )
 
 
-def select(config, iteration, candidates, output_file, isaac_root, task, suffix, run_id):
-    """Return candidate list index and feedback. All artifacts go in a shared dataset."""
-    store = Store(config.data_dir)
-    round_id = f"{run_id}-iteration-{iteration + 1:03d}-{FEATURE_SCHEMA}"
-    shortlist = sorted(range(len(candidates)), key=lambda i: candidates[i]["score"],
-                       reverse=True)[:config.max_candidates]
-    recorded = {}
-    for index in shortlist:
-        candidate = candidates[index]
-        candidate_id = f"{round_id}-candidate-{candidate['response_id']:03d}"
-        shutil.copy(candidate["code_path"], output_file)
+def _record_candidate(config, store, candidate, output_file, isaac_root, task, suffix):
+    candidate = dict(candidate)
+    code = Path(candidate["code_path"])
+    if not code.is_file():
+        raise ValueError(f"Missing reward code {code}")
+    if candidate.get("checkpoint"):
+        checkpoint = Path(candidate["checkpoint"])
+    else:
         log_text = Path(candidate["log_path"]).read_text()
-        network_lines = [line.split(":", 1)[1].strip() for line in log_text.splitlines()
-                         if line.startswith("Network Directory:")]
-        if not network_lines:
-            logging.warning("No checkpoint directory for %s", candidate_id)
-            continue
-        network = Path(network_lines[-1])
+        lines = [line.split(":", 1)[1].strip() for line in log_text.splitlines()
+                 if line.startswith("Network Directory:")]
+        if not lines:
+            raise ValueError(f"No checkpoint directory in {candidate['log_path']}")
+        network = Path(lines[-1])
         checkpoints = list(network.glob("*.pth"))
         if not checkpoints:
-            logging.warning("No checkpoint for %s", candidate_id)
-            continue
-        # Prefer the saved best policy, otherwise the latest final checkpoint.
+            raise ValueError(f"No policy checkpoints in {network}")
         best = network / f"{task}{suffix}.pth"
         checkpoint = best if best.exists() else max(checkpoints, key=lambda p: p.stat().st_mtime)
-        records = []
-        for seed in config.seeds:
-            trajectory_id = f"{candidate_id}-seed-{seed}"
-            existing = store.trajectory(trajectory_id)
-            if existing is not None:
-                records.append(existing)
+    if not checkpoint.is_file():
+        raise ValueError(f"Missing policy checkpoint {checkpoint}")
+    candidate["checkpoint"] = str(checkpoint)
+    shutil.copy(code, output_file)
+    records = []
+    for seed in config.seeds:
+        settings = [seed, config.rollout_steps, int(config.graphics_device_id),
+                    str(checkpoint), FEATURE_SCHEMA]
+        fingerprint = hashlib.sha256(json.dumps(settings).encode()).hexdigest()[:12]
+        trajectory_id = f"{candidate['candidate_id']}-seed-{seed}-{fingerprint}"
+        # Legacy IDs and saved incumbent IDs remain usable without changing old labels.
+        saved_ids = list(candidate.get("trajectory_ids", []))
+        saved_ids += [trajectory_id, f"{candidate['candidate_id']}-seed-{seed}"]
+        reused = None
+        for saved_id in dict.fromkeys(saved_ids):
+            existing = store.trajectory(saved_id)
+            if existing is None:
                 continue
-            directory = store.root / "rollouts" / trajectory_id
-            directory.mkdir(parents=True, exist_ok=True)
+            metadata = existing["metadata"]
+            if (metadata.get("seed") == seed and metadata.get("max_steps") == config.rollout_steps
+                    and metadata.get("checkpoint") == str(checkpoint)
+                    and metadata.get("schema") == FEATURE_SCHEMA
+                    and metadata.get("graphics_device_id", 0) == int(config.graphics_device_id)):
+                load_rollout((store.root / existing["video"]).parent, seed,
+                             config.rollout_steps, checkpoint)
+                reused = existing
+                break
+        if reused is not None:
+            records.append(reused)
+            continue
+
+        directory = store.root / "rollouts" / trajectory_id
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
+            logging.info("Reusing validated rollout %s", directory)
+        except ARTIFACT_ERRORS:
+            shutil.copy(code, directory / "reward.py")
+            command = [
+                sys.executable, "-X", "faulthandler", "-u", f"{isaac_root}/train.py",
+                "hydra/output=subprocess", f"task={task}{suffix}",
+                f"checkpoint={checkpoint}", "test=True", "num_envs=1", "headless=True",
+                "capture_video=False", "+task.enableCameraSensors=True",
+                f"graphics_device_id={config.graphics_device_id}",
+                f"seed={seed}", "wandb_activate=False",
+                f"+preference_record_dir={directory}", f"+preference_steps={config.rollout_steps}",
+            ]
+            metadata_path = directory / "rollout.json"
+            if metadata_path.exists():
+                metadata_path.unlink()
+            with (directory / "playback.log").open("w") as log:
+                result = subprocess.run(command, stdout=log, stderr=log)
+                log.write(f"\nPlayback process exit status: {result.returncode}\n")
             try:
                 metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
-                logging.info("Reusing validated rollout %s", directory)
-            except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile):
-                shutil.copy(candidate["code_path"], directory / "reward.py")
-                command = [
-                    sys.executable, "-X", "faulthandler", "-u", f"{isaac_root}/train.py",
-                    "hydra/output=subprocess", f"task={task}{suffix}",
-                    f"checkpoint={checkpoint}", "test=True", "num_envs=1", "headless=True",
-                    "capture_video=False", "+task.enableCameraSensors=True",
-                    f"graphics_device_id={config.graphics_device_id}",
-                    f"seed={seed}", "wandb_activate=False",
-                    f"+preference_record_dir={directory}", f"+preference_steps={config.rollout_steps}",
-                ]
-                # Invalidate stale completion metadata before a new attempt.
-                metadata_path = directory / "rollout.json"
-                if metadata_path.exists():
-                    metadata_path.unlink()
-                with (directory / "playback.log").open("w") as log:
-                    result = subprocess.run(command, stdout=log, stderr=log)
-                    log.write(f"\nPlayback process exit status: {result.returncode}\n")
-                try:
-                    metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
-                except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile) as exc:
-                    reason = (signal.Signals(-result.returncode).name if result.returncode < 0
-                              else f"exit {result.returncode}")
-                    logging.warning("Invalid rollout (%s): %s. See %s",
-                                    reason, exc, directory / "playback.log")
-                    break
-                if result.returncode:
-                    logging.warning("Playback exited with status %s after writing validated artifacts: %s",
-                                    result.returncode, directory)
-            metadata.update({"run": run_id, "iteration": iteration + 1,
-                             "response_id": candidate["response_id"],
-                             "task_score": candidate["score"], "reward_code": str(candidate["code_path"])})
-            record = {"id": trajectory_id, "candidate": candidate_id, "task": task,
-                      "video": str((directory / "rollout.mp4").relative_to(store.root)),
-                      "transitions": str((directory / "transitions.npz").relative_to(store.root)),
-                      "features": metadata["features"], "metadata": metadata}
-            # Register only complete candidates so all compared policies share seeds.
-            records.append(record)
-        if len(records) != len(config.seeds):
+            except ARTIFACT_ERRORS as exc:
+                reason = (signal.Signals(-result.returncode).name if result.returncode < 0
+                          else f"exit {result.returncode}")
+                raise ValueError(f"Invalid rollout ({reason}): {exc}. See {directory / 'playback.log'}") from exc
+            if result.returncode:
+                logging.warning("Playback exited with status %s after writing validated artifacts: %s",
+                                result.returncode, directory)
+        metadata.update({
+            "run": candidate["run_id"], "iteration": candidate["iteration"],
+            "response_id": candidate["response_id"], "task_score": candidate["score"],
+            "reward_code": str(code), "graphics_device_id": int(config.graphics_device_id),
+        })
+        records.append({
+            "id": trajectory_id, "candidate": candidate["candidate_id"], "task": task,
+            "video": str((directory / "rollout.mp4").relative_to(store.root)),
+            "transitions": str((directory / "transitions.npz").relative_to(store.root)),
+            "features": metadata["features"], "metadata": metadata,
+        })
+    for record in records:
+        if store.trajectory(record["id"]) is None:
+            store.register_trajectory(record)
+    candidate["trajectory_ids"] = [record["id"] for record in records]
+    return candidate, records
+
+
+def _choose(scores, incumbent_id):
+    best = max(scores.values())
+    tied = sorted(key for key, value in scores.items() if abs(value - best) <= 1e-12)
+    return incumbent_id if incumbent_id in tied else tied[0]
+
+
+def select(config, iteration, candidates, output_file, isaac_root, task, suffix, run_id,
+           incumbent=None):
+    """Return a full winner record and feedback, including an older winner if selected."""
+    store = Store(config.data_dir)
+    round_id = f"{run_id}-iteration-{iteration + 1:03d}-{FEATURE_SCHEMA}"
+    round_state = store.round(round_id)
+    incumbent_id = incumbent["candidate_id"] if (
+        incumbent and getattr(config, "include_previous_winner", True)) else None
+    if round_state is not None:
+        # Published rounds are immutable even if a retry sees different candidates.
+        incumbent_id = round_state["incumbent"]
+    if round_state is not None and round_state["participants"] is not None:
+        pool = json.loads(round_state["participants"])
+    else:
+        shortlist = sorted(candidates, key=lambda c: c["score"],
+                           reverse=True)[:config.max_candidates]
+        pool = []
+        for candidate in shortlist:
+            entry = dict(candidate)
+            entry.setdefault("candidate_id", f"{round_id}-candidate-{entry['response_id']:03d}")
+            entry.setdefault("iteration", iteration + 1)
+            entry.setdefault("run_id", run_id)
+            pool.append(entry)
+        if incumbent_id is not None:
+            pool.append(incumbent)
+
+    recorded = {}
+    for entry in pool:
+        try:
+            if entry["candidate_id"] == incumbent_id:
+                for trajectory_id in entry.get("trajectory_ids", []):
+                    if store.trajectory(trajectory_id) is None:
+                        raise ValueError(f"Missing saved trajectory {trajectory_id} in {store.root}")
+            candidate, records = _record_candidate(
+                config, store, entry, output_file, isaac_root, task, suffix)
+            if (round_state is not None and round_state["participants"] is not None
+                    and candidate["trajectory_ids"] != entry["trajectory_ids"]):
+                raise ValueError("Published round recording settings changed; restore the original settings")
+        except ARTIFACT_ERRORS as exc:
+            if entry["candidate_id"] == incumbent_id or round_state is not None:
+                raise RuntimeError(
+                    f"Cannot restore comparison candidate {entry['candidate_id']}: {exc}. "
+                    "Restore its files and resume the saved preference boundary checkpoint."
+                ) from exc
+            logging.warning("Rollout failed for %s: %s", entry["candidate_id"], exc)
             continue
-        for record in records:
-            if store.trajectory(record["id"]) is None:
-                store.register_trajectory(record)
-        recorded[candidate_id] = (index, records)
+        recorded[candidate["candidate_id"]] = (candidate, records)
 
     if not recorded:
         raise RuntimeError("No complete preference rollouts. Inspect rollouts/*/playback.log.")
-    selected = None
     feedback = ""
+    human_scores = {}
+    model = None
     if human_round(config, iteration) and len(recorded) > 1:
         pairs = []
         for (_, left), (_, right) in itertools.combinations(recorded.values(), 2):
             for a, b in zip(left, right):
-                # Alternate sides to reduce consistent ordering bias.
                 pair = (a["id"], b["id"])
                 pairs.append(pair if len(pairs) % 2 == 0 else pair[::-1])
-        if store.round(round_id) is None:
-            store.create_round(round_id, task, iteration + 1, pairs)
+        if round_state is None:
+            store.create_round(
+                round_id, task, iteration + 1, pairs, incumbent=incumbent_id,
+                participants=[candidate for candidate, _ in recorded.values()],
+            )
         logging.info("Waiting for human preferences for %s in %s. Finish round in the review UI.",
                      round_id, store.root)
         started = time.monotonic()
         while True:
             round_state = store.round(round_id)
             if round_state["status"] == "complete":
-                selected = recorded[round_state["winner"]][0]
+                selected_id = round_state["winner"]
+                human_scores = json.loads(round_state["scores"] or "{}")
                 break
             if config.wait_timeout_seconds and time.monotonic() - started > config.wait_timeout_seconds:
                 raise TimeoutError(f"Preference round {round_id} is still pending. Labels remain in {store.root}.")
             time.sleep(3)
         model_id = bt.fit(store, task)
+        model = store.model(model_id)
         with store.connect() as db:
             comments = [r["comment"] for r in db.execute(
                 """SELECT v.comment FROM votes v JOIN pairs p ON p.id=v.pair_id
@@ -140,28 +220,37 @@ def select(config, iteration, candidates, output_file, isaac_root, task, suffix,
         method = "human"
     else:
         model_id, model = store.latest_model(task)
-        # Pick up labels completed while a previous Slurm job was stopped.
         if len(store.training_rows(task)) > (model["labels"] if model else 0):
             bt.fit(store, task)
             model_id, model = store.latest_model(task)
         if config.use_bt and model and model["labels"] >= config.min_bt_labels:
-            selected_id = max(recorded, key=lambda c: np.mean(
-                [bt.score(model, r["features"]) for r in recorded[c][1]]))
-            selected = recorded[selected_id][0]
+            scores = {key: float(np.mean([bt.score(model, r["features"]) for r in records]))
+                      for key, (_, records) in recorded.items()}
+            selected_id = _choose(scores, incumbent_id)
             method = "bt"
             feedback = f"Preference model version {model_id} selected this candidate from rollout features."
         else:
-            selected = max((value[0] for value in recorded.values()),
-                           key=lambda i: candidates[i]["score"])
+            scores = {key: candidate["score"] for key, (candidate, _) in recorded.items()}
+            selected_id = _choose(scores, incumbent_id)
             method = "task_score"
-    _, latest_model = store.latest_model(task)
+        if not candidates and incumbent_id is not None:
+            method = "incumbent"
+            feedback = "All new candidates failed; retain this previously selected reward."
     predictions = {
-        candidate_id: float(np.mean([bt.score(latest_model, r["features"]) for r in records]))
-        for candidate_id, (_, records) in recorded.items()
-    } if latest_model else {}
-    result = {"bt_scores": predictions, "round": round_id, "method": method, "model_id": model_id,
-              "selected_response_id": candidates[selected]["response_id"],
-              "recorded_candidates": list(recorded)}
+        key: float(np.mean([bt.score(model, r["features"]) for r in records]))
+        for key, (_, records) in recorded.items()
+    } if model else {}
+    winner = recorded[selected_id][0]
+    result = {
+        "bt_scores": predictions, "human_scores": human_scores,
+        "task_scores": {key: entry["score"] for key, (entry, _) in recorded.items()},
+        "round": round_id, "method": method, "model_id": model_id,
+        "incumbent_id": incumbent_id, "selected_candidate_id": selected_id,
+        "selected_response_id": winner["response_id"],
+        "selected_origin_iteration": winner["iteration"],
+        "incumbent_retained": selected_id == incumbent_id,
+        "recorded_candidates": list(recorded),
+    }
     Path(f"preference_selection_iter{iteration}.json").write_text(json.dumps(result, indent=2))
     logging.info("Preference selection: %s", result)
-    return selected, feedback
+    return winner, feedback

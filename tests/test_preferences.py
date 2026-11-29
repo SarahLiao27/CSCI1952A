@@ -89,7 +89,7 @@ class PreferenceTests(unittest.TestCase):
         log.write_text("native allocation failed")
         block_until_training(str(log), process=SimpleNamespace(poll=lambda: -9))
 
-    def test_main_preserves_response_ids_after_parse_failure(self):
+    def _main_fixture(self):
         import ast
         import logging
         import os
@@ -144,6 +144,11 @@ class PreferenceTests(unittest.TestCase):
         )
         workspace = root / "run"
         workspace.mkdir()
+        return namespace, cfg, workspace, isaac, responses
+
+    def test_main_preserves_response_ids_after_parse_failure(self):
+        import os
+        namespace, cfg, workspace, isaac, responses = self._main_fixture()
         previous = Path.cwd()
         os.chdir(workspace)
         try:
@@ -152,6 +157,71 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(messages[-2]["content"], responses[2]["message"]["content"])
             self.assertTrue((isaac / "tasks/humanoidqwen.py").read_text().endswith(
                 "@torch.jit.script\ndef compute_reward(x): return x * 2\n"))
+        finally:
+            os.chdir(previous)
+
+    def test_main_keeps_old_response_and_checkpoint_when_new_samples_fail(self):
+        import os
+        namespace, cfg, workspace, isaac, responses = self._main_fixture()
+        cfg.iteration = 2
+        cfg.preferences = SimpleNamespace(
+            mode="every_n", every_n=1, max_candidates=3, seeds=[123, 456],
+            rollout_steps=300, data_dir=self.temp.name, include_previous_winner=True,
+            resume_from=None,
+        )
+        namespace["OmegaConf"] = SimpleNamespace(to_container=lambda obj: vars(obj).copy())
+        usage = dict.fromkeys(("prompt_tokens", "completion_tokens", "total_tokens"), 1)
+        namespace["generate_rewards"] = Mock(side_effect=[
+            (responses, usage), ([{"message": {"content": "invalid"}}] * 3, usage)])
+        selections = []
+        def choose(config, iteration, candidates, *args, incumbent=None):
+            if iteration == 0:
+                winner = dict(candidates[-1], candidate_id="iteration1-response2",
+                              checkpoint="checkpoint.pth", trajectory_ids=["a", "b"])
+            else:
+                self.assertEqual(candidates, [])
+                self.assertEqual(incumbent["response_text"], responses[2]["message"]["content"])
+                winner = incumbent
+            selections.append(winner)
+            return winner, "Human feedback"
+        namespace["preference_select"] = choose
+        previous = Path.cwd()
+        os.chdir(workspace)
+        try:
+            namespace["main"](cfg)
+            self.assertEqual(len(selections), 2)
+            messages = json.loads(Path("messages.json").read_text())
+            self.assertEqual(messages[-2]["content"], responses[2]["message"]["content"])
+            boundary = json.loads(Path("preference_checkpoint_iter1.json").read_text())
+            self.assertEqual(boundary["incumbent"]["candidate_id"], "iteration1-response2")
+            self.assertEqual(boundary["incumbent"]["checkpoint"], "checkpoint.pth")
+            self.assertEqual(boundary["incumbent"]["trajectory_ids"], ["a", "b"])
+            self.assertEqual(boundary["incumbent"]["content"], selections[0]["content"])
+
+            # A new job resumes the old incumbent without regenerating candidates.
+            namespace["generate_rewards"] = Mock(side_effect=AssertionError("regenerated"))
+            cfg.preferences.resume_from = str(workspace / "preference_checkpoint_iter1.json")
+            resumed = workspace / "resumed"
+            resumed.mkdir()
+            os.chdir(resumed)
+            namespace["main"](cfg)
+            restored = json.loads(Path("messages.json").read_text())
+            self.assertEqual(restored[-2]["content"], responses[2]["message"]["content"])
+
+            # Legacy checkpoints did not save the new setting or incumbent.
+            legacy = json.loads((workspace / "preference_checkpoint_iter0.json").read_text())
+            legacy.pop("incumbent")
+            legacy["preference_settings"].pop("include_previous_winner")
+            legacy_path = workspace / "legacy.json"
+            legacy_path.write_text(json.dumps(legacy))
+            cfg.preferences.resume_from = str(legacy_path)
+            cfg.iteration = 1
+            legacy_run = workspace / "legacy-resumed"
+            legacy_run.mkdir()
+            os.chdir(legacy_run)
+            namespace["main"](cfg)
+            self.assertEqual(json.loads(Path("messages.json").read_text())[-2]["content"],
+                             responses[2]["message"]["content"])
         finally:
             os.chdir(previous)
 
@@ -306,11 +376,14 @@ class PreferenceTests(unittest.TestCase):
             use_bt=True, min_bt_labels=1, graphics_device_id=0,
         )
         def playback(command, **kwargs):
-            self.assertIn("graphics_device_id=0", command)
+            self.assertIn(f"graphics_device_id={config.graphics_device_id}", command)
             folder = Path(next(x.split("=", 1)[1] for x in command
                                if x.startswith("+preference_record_dir=")))
             value = 1 if "candidate-001" in str(folder) else 0
-            (folder / "rollout.json").write_text(json.dumps({"schema": "humanoid-root-v2", "features": [value] * 18}))
+            (folder / "rollout.json").write_text(json.dumps({
+                "schema": "humanoid-root-v2", "features": [value] * 18,
+                "seed": 42, "max_steps": config.rollout_steps, "checkpoint": str(network / "HumanoidQwen.pth"),
+            }))
             (folder / "rollout.mp4").write_bytes(b"test video")
             (folder / "transitions.npz").write_bytes(b"test transitions")
             # Simulate a native teardown crash after complete artifact publication.
@@ -333,7 +406,7 @@ class PreferenceTests(unittest.TestCase):
         def saved_metadata(folder, *args):
             return json.loads((folder / "rollout.json").read_text())
 
-        with patch("preferences.workflow.subprocess.run", side_effect=playback), \
+        with patch("preferences.workflow.subprocess.run", side_effect=playback) as playback_process, \
              patch.object(Store, "round", reviewed), \
              patch("preferences.workflow.load_rollout", side_effect=saved_metadata):
             # A small chdir avoids writing test selection files into the checkout.
@@ -342,13 +415,26 @@ class PreferenceTests(unittest.TestCase):
             os.chdir(directory)
             try:
                 chosen, feedback = select(config, 0, candidates, output, "/isaac", "Humanoid", "Qwen", "run")
-                self.assertEqual(chosen, 1)
+                self.assertEqual(chosen["response_id"], 1)
                 self.assertIn("Better posture", feedback)
                 with patch("preferences.workflow.subprocess.run", side_effect=AssertionError("replayed")):
                     self.assertEqual(select(config, 0, candidates, output, "/isaac",
-                                            "Humanoid", "Qwen", "run")[0], 1)
-                chosen, _ = select(config, 1, candidates, output, "/isaac", "Humanoid", "Qwen", "run")
-                self.assertEqual(chosen, 1)
+                                            "Humanoid", "Qwen", "run")[0]["response_id"], 1)
+                incumbent = chosen
+                calls = playback_process.call_count
+                chosen, _ = select(config, 1, candidates, output, "/isaac", "Humanoid", "Qwen",
+                                   "run", incumbent=incumbent)
+                self.assertEqual(chosen["candidate_id"], incumbent["candidate_id"])
+                self.assertEqual(playback_process.call_count, calls + 2)
+                self.assertEqual(chosen["trajectory_ids"], incumbent["trajectory_ids"])
+                config.rollout_steps = 25
+                calls = playback_process.call_count
+                changed, _ = select(config, 2, [], output, "/isaac", "Humanoid", "Qwen",
+                                    "run", incumbent=incumbent)
+                self.assertEqual(playback_process.call_count, calls + 1)
+                self.assertNotEqual(changed["trajectory_ids"], incumbent["trajectory_ids"])
+                self.assertTrue(Store(config.data_dir).trajectory(incumbent["trajectory_ids"][0]))
+                self.assertEqual(chosen["response_id"], 1)
                 self.assertEqual(json.loads(Path("preference_selection_iter1.json").read_text())["method"], "bt")
             finally:
                 os.chdir(previous)
