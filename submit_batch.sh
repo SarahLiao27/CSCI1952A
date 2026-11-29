@@ -7,7 +7,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=24G
 #SBATCH --time=12:00:00
-#SBATCH --output=eureka-%j.out
+#SBATCH --output=log-eureka/eureka-%j.out
 
 set -euo pipefail
 
@@ -27,7 +27,7 @@ fi
 model=cyankiwi/Qwen3.8-27B-AWQ-INT4
 port=${QWEN_PORT:-8000}
 base_url="http://127.0.0.1:$port/v1"
-server_log="$PWD/vllm-${SLURM_JOB_ID}.log"
+server_log="$PWD/log-VLLM/vllm-${SLURM_JOB_ID}.log"
 
 eval "$(conda shell.bash hook)"
 conda activate eureka-vllm
@@ -63,6 +63,6 @@ export CUDA_VISIBLE_DEVICES="$training_gpu"
 cd eureka
 echo "Starting Eureka on GPU $training_gpu"
 python -c 'import isaacgym'
-python -u eureka.py env=humanoid sample=1 iteration=1 max_iterations=1000 \
+python -u eureka.py env=humanoid sample=8 iteration=5 max_iterations=1000 \
     capture_video=False llm_max_tokens=1024 \
     "model=$model" "llm_base_url=$base_url" "$@"

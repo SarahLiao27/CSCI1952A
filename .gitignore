@@ -4,3 +4,5 @@ outputs/
 wandb
 isaacgym/
 isaacgymenvs/isaacgymenvs/
+log-VLLM/
+log-eureka/
