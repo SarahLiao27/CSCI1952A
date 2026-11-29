@@ -14,6 +14,9 @@ from utils.misc import *
 from utils.file_utils import find_files_with_substring, load_tensorboard_logs
 from utils.create_task import create_task
 from utils.extract_task_code import *
+from utils.pbrr import run_pbrr
+from utils.pbrr_backend_impl import build_pbrr_backend
+from utils.human_preferences import human_preference_collector
 
 EUREKA_ROOT_DIR = os.getcwd()
 ISAAC_ROOT_DIR = f"{EUREKA_ROOT_DIR}/../isaacgymenvs/isaacgymenvs"
@@ -311,16 +314,69 @@ def main(cfg):
         # Save dictionary as JSON file
         with open('messages.json', 'w') as file:
             json.dump(messages, file, indent=4)
-    
+
     # Evaluate the best reward code many times
     if max_reward_code_path is None: 
         logging.info("All iterations of code generation failed, aborting...")
         logging.info("Please double check the output env_iter*_response*.txt files for repeating errors!")
-        exit()
-    logging.info(f"Task: {task}, Max Training Success {max_success_overall}, Correlation {max_success_reward_correlation_overall}, Best Reward Code Path: {max_reward_code_path}")
-    logging.info(f"Evaluating best reward code {cfg.num_eval} times")
-    shutil.copy(max_reward_code_path, output_file)
-    
+        exit()  
+  
+    # ---------------------------------------------------------
+    # Run PBRR ONCE after Eureka selects its best reward.
+    # ---------------------------------------------------------
+
+    rewardonly_path = Path(
+        max_reward_code_path.replace(".py", "_rewardonly.py")
+    )
+
+    if cfg.pbrr.enabled:
+        if not rewardonly_path.is_file():
+            raise FileNotFoundError(
+                "Expected Eureka reward-only file was not found: {}".format(rewardonly_path)
+            )
+
+        reference_checkpoint = Path(cfg.pbrr.ref_ckpt)
+
+        # The factory must return an implementation of utils.pbrr_backend.PBRRBackend.
+        backend = build_pbrr_backend(
+            cfg=cfg,
+            task=task,
+            task_suffix=suffix,
+            workspace_dir=workspace_dir,
+            reward_only_path=rewardonly_path,
+            generated_environment_path=Path(max_reward_code_path),
+        )
+
+        correction_checkpoint = run_pbrr(
+            cfg=cfg.pbrr,
+            proxy_reward_path=rewardonly_path,
+            reference_checkpoint=reference_checkpoint,
+            backend=backend,
+            preference_collector=human_preference_collector,
+            workspace_dir=workspace_dir,
+        )
+
+        # Construct the corrected reward artifact:
+        # r_final = r_Eureka + g_PBRR.
+        final_reward_path = backend.make_final_reward_artifact(
+            proxy_reward_path=rewardonly_path,
+            correction_checkpoint=correction_checkpoint,
+            output_path=workspace_dir / "final_pbrr_environment.py",
+        )
+
+        final_reward_path = Path(final_reward_path)
+
+        if not final_reward_path.is_file():
+            raise FileNotFoundError(
+                "PBRR final reward artifact was not generated: {}".format(
+                    final_reward_path
+                )
+            )
+    else:
+        final_reward_path = Path(max_reward_code_path)
+
+    shutil.copy(final_reward_path, output_file)
+
     eval_runs = []
     for i in range(cfg.num_eval):
         if len(eval_runs) >= cfg.max_parallel_training:

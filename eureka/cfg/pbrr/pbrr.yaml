@@ -1,0 +1,23 @@
+
+# PBRR configuration
+pbrr:
+  enabled: true
+
+  # Policy optimization for collecting Eureka-policy trajectories.
+  max_policy_iterations: 100
+
+  # Number of trajectories collected from EACH policy.
+  # One set from Eureka policy, one set from reference policy.
+  trajectories_per_policy: 8
+
+  # Correction network and optimization.
+  hidden_dim: 128
+  fit_epochs: 100
+  learning_rate: 0.0003
+  gamma: 0.99
+  lambda1: 10.0
+  lambda2: 10.0
+  tie_tolerance: 1.0e-6
+
+  # Task-compatible reference policy checkpoint.
+  ref_ckpt: "path/to/your/reference_policy.pt"
