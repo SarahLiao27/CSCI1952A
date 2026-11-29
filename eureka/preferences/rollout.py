@@ -111,6 +111,8 @@ def record(runner, cfg):
                            "angular_speed", "action_energy")] + ["mean_episode_fraction", "terminations_per_second"],
         "checkpoint": str(cfg.checkpoint),
     }
-    (output / "rollout.json").write_text(json.dumps(metadata, indent=2))
+    temporary = output / "rollout.json.tmp"
+    temporary.write_text(json.dumps(metadata, indent=2))
+    temporary.replace(output / "rollout.json")
 
     print(f"Rollout saved successfully to {output}", flush=True)

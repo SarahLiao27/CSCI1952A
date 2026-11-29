@@ -208,7 +208,11 @@ def launch_rlg_hydra(cfg: DictConfig):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eureka"))
         from preferences.rollout import record
         record(runner, cfg)
-        return
+        # This short-lived recorder has closed the encoder and all output files.
+        # Avoid Isaac Gym's native teardown during Python interpreter shutdown.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 
     statistics = runner.run({
         'train': not cfg.test,

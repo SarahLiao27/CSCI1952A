@@ -11,6 +11,7 @@ from preferences import bt
 from preferences.store import Store
 from preferences.workflow import human_round, select
 from preferences.metrics import read_metrics
+from preferences.artifacts import load_rollout
 from utils.misc import block_until_training
 
 
@@ -257,6 +258,37 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(metadata["episodes"], 3)
         self.assertAlmostEqual(metadata["duration_seconds"], 5/60)
 
+    def test_validated_artifacts_reject_partial_video_and_transitions(self):
+        import imageio.v2 as imageio
+
+        directory = Path(self.temp.name)
+        metadata = {"schema": "humanoid-root-v2", "seed": 42, "steps": 3,
+                    "max_steps": 3, "checkpoint": "policy.pth", "dt": 1/30,
+                    "features": [0.0] * 18}
+        (directory / "rollout.json").write_text(json.dumps(metadata))
+        arrays = {key: np.zeros((3, width)) for key, width in (
+            ("states", 13), ("next_states", 13), ("actions", 21),
+            ("observations", 108), ("next_observations", 108))}
+        arrays.update(proxy_rewards=np.zeros(3), dones=np.zeros(3), episode_ids=np.zeros(3),
+                      seed=42, dt=1/30)
+        np.savez_compressed(directory / "transitions.npz", **arrays)
+        def video(frames):
+            with imageio.get_writer(str(directory / "rollout.mp4"), fps=30) as writer:
+                for _ in range(frames):
+                    writer.append_data(np.zeros((32, 32, 3), dtype=np.uint8))
+        video(3)
+        self.assertEqual(load_rollout(directory, 42, 3, "policy.pth")["steps"], 3)
+        with self.assertRaises(ValueError):
+            load_rollout(directory, 43, 3, "policy.pth")
+        video(2)
+        with self.assertRaises(ValueError):
+            load_rollout(directory, 42, 3, "policy.pth")
+        video(3)
+        arrays["next_states"] = np.zeros((2, 13))
+        np.savez_compressed(directory / "transitions.npz", **arrays)
+        with self.assertRaises(ValueError):
+            load_rollout(directory, 42, 3, "policy.pth")
+
     def test_workflow_gate_bt_and_resume_without_replaying(self):
         directory = Path(self.temp.name)
         code = directory / "reward.py"
@@ -281,7 +313,8 @@ class PreferenceTests(unittest.TestCase):
             (folder / "rollout.json").write_text(json.dumps({"schema": "humanoid-root-v2", "features": [value] * 18}))
             (folder / "rollout.mp4").write_bytes(b"test video")
             (folder / "transitions.npz").write_bytes(b"test transitions")
-            return SimpleNamespace(returncode=0)
+            # Simulate a native teardown crash after complete artifact publication.
+            return SimpleNamespace(returncode=-11)
 
         original_round = Store.round
         def reviewed(store, round_id):
@@ -297,8 +330,12 @@ class PreferenceTests(unittest.TestCase):
 
         output = directory / "task.py"
         # Selection files belong in the caller's run directory.
-        with patch("preferences.workflow.subprocess.run", side_effect=playback),              patch.object(Store, "round", reviewed),              patch("preferences.workflow.Path.write_text", autospec=True,
-                   side_effect=Path.write_text) if False else patch("builtins.print"):
+        def saved_metadata(folder, *args):
+            return json.loads((folder / "rollout.json").read_text())
+
+        with patch("preferences.workflow.subprocess.run", side_effect=playback), \
+             patch.object(Store, "round", reviewed), \
+             patch("preferences.workflow.load_rollout", side_effect=saved_metadata):
             # A small chdir avoids writing test selection files into the checkout.
             import os
             previous = Path.cwd()

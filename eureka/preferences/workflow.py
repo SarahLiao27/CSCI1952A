@@ -7,11 +7,13 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import numpy as np
 
 from . import bt
+from .artifacts import load_rollout
 from .store import FEATURE_SCHEMA, Store
 
 
@@ -55,26 +57,38 @@ def select(config, iteration, candidates, output_file, isaac_root, task, suffix,
                 continue
             directory = store.root / "rollouts" / trajectory_id
             directory.mkdir(parents=True, exist_ok=True)
-            shutil.copy(candidate["code_path"], directory / "reward.py")
-            command = [
-                sys.executable, "-X", "faulthandler", "-u", f"{isaac_root}/train.py", "hydra/output=subprocess",
-                f"task={task}{suffix}", f"checkpoint={checkpoint}", "test=True",
-                "num_envs=1", "headless=True", "capture_video=False",
-                "+task.enableCameraSensors=True", f"graphics_device_id={config.graphics_device_id}",
-                f"seed={seed}", "wandb_activate=False",
-                f"+preference_record_dir={directory}", f"+preference_steps={config.rollout_steps}",
-            ]
-            with (directory / "playback.log").open("w") as log:
-                result = subprocess.run(command, stdout=log, stderr=log)
-                log.write(f"\nPlayback process exit status: {result.returncode}\n")
-            metadata_path = directory / "rollout.json"
-            if result.returncode or not metadata_path.exists():
-                reason = (signal.Signals(-result.returncode).name if result.returncode < 0
-                          else f"exit {result.returncode}")
-                logging.warning("Rollout failed (%s, metadata exists=%s). See %s",
-                                reason, metadata_path.exists(), directory / "playback.log")
-                break
-            metadata = json.loads(metadata_path.read_text())
+            try:
+                metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
+                logging.info("Reusing validated rollout %s", directory)
+            except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile):
+                shutil.copy(candidate["code_path"], directory / "reward.py")
+                command = [
+                    sys.executable, "-X", "faulthandler", "-u", f"{isaac_root}/train.py",
+                    "hydra/output=subprocess", f"task={task}{suffix}",
+                    f"checkpoint={checkpoint}", "test=True", "num_envs=1", "headless=True",
+                    "capture_video=False", "+task.enableCameraSensors=True",
+                    f"graphics_device_id={config.graphics_device_id}",
+                    f"seed={seed}", "wandb_activate=False",
+                    f"+preference_record_dir={directory}", f"+preference_steps={config.rollout_steps}",
+                ]
+                # Invalidate stale completion metadata before a new attempt.
+                metadata_path = directory / "rollout.json"
+                if metadata_path.exists():
+                    metadata_path.unlink()
+                with (directory / "playback.log").open("w") as log:
+                    result = subprocess.run(command, stdout=log, stderr=log)
+                    log.write(f"\nPlayback process exit status: {result.returncode}\n")
+                try:
+                    metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
+                except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile) as exc:
+                    reason = (signal.Signals(-result.returncode).name if result.returncode < 0
+                              else f"exit {result.returncode}")
+                    logging.warning("Invalid rollout (%s): %s. See %s",
+                                    reason, exc, directory / "playback.log")
+                    break
+                if result.returncode:
+                    logging.warning("Playback exited with status %s after writing validated artifacts: %s",
+                                    result.returncode, directory)
             metadata.update({"run": run_id, "iteration": iteration + 1,
                              "response_id": candidate["response_id"],
                              "task_score": candidate["score"], "reward_code": str(candidate["code_path"])})

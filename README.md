@@ -276,7 +276,10 @@ sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
 
 Replace `RUN` with the original timestamp. Keep the original output directory,
 checkpoints, and shared dataset. Resume reuses completed candidate training and
-registered rollouts at that boundary; later iterations proceed normally. This
+registered rollouts at that boundary. Complete unregistered artifacts are also
+recovered after validating metadata, transition shapes, and video frame counts.
+Dedicated recording subprocesses exit after closing output files, avoiding
+Isaac Gym native teardown during interpreter shutdown; later iterations proceed normally. This
 checkpoint does not resume a PPO process interrupted mid-training.
 
 Checks for the preference data path and selection regressions can be run with:
