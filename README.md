@@ -245,8 +245,9 @@ Door-closing uses means and standard deviations of handle separation, each
 hand’s distance from its handle, door joint angle and speed, action energy, and
 hand joint speed, plus the same episode statistics (18 features total). Its
 recordings include both door joints, the door root state, palm and handle
-positions, 417 observations, and 52 actions. A fixed camera frames the door and
-both hands. The review question asks about smooth, reliable closing.
+positions, 417 observations, and 52 actions. A close, centered camera looks toward the door from behind
+both hands with a 60-degree horizontal field of view. Camera versions refresh
+clips for new rounds while published reviews retain their original videos. The review question asks about smooth, reliable closing.
 Humanoid and door labels can share a data directory; fitting filters them by task
 and schema. Use `preferences.data_dir=preference-data/door-close` if you want a
 separate review queue as well.

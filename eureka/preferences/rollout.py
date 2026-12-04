@@ -23,6 +23,8 @@ def record(runner, cfg):
         raise ValueError("Preference recording requires num_envs=1")
     props = gymapi.CameraProperties()
     props.width, props.height = 640, 480
+    if "camera_horizontal_fov" in contract:
+        props.horizontal_fov = contract["camera_horizontal_fov"]
     camera = env.gym.create_camera_sensor(env.envs[0], props)
     if camera < 0:
         raise RuntimeError("Camera creation failed. Check Vulkan and graphics_device_id.")
@@ -94,7 +96,8 @@ def record(runner, cfg):
     if not np.isfinite(features).all():
         raise ValueError("Rollout contains nonfinite features")
     metadata = {
-        "schema": contract["schema"], "task": task, "features": features.tolist(), "seed": int(cfg.seed),
+        "schema": contract["schema"], "task": task,
+        "camera_version": contract.get("camera_version"), "features": features.tolist(), "seed": int(cfg.seed),
         "steps": len(states), "max_steps": steps, "dt": dt, "terminal": dones[-1],
         "duration_seconds": len(states) * dt, "episodes": episode_id + 1,
         "feature_names": [prefix + name for prefix in ("mean_", "std_")

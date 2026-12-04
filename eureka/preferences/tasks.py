@@ -10,6 +10,7 @@ PROFILES = {
     },
     "ShadowHandDoorCloseInward": {
         "schema": "shadow-hand-door-close-inward-v1",
+        "camera_version": "door-front-v1", "camera_horizontal_fov": 60.0,
         "state_size": 29, "observations": 417, "actions": 52,
         "question": "Which rollout closes the inward-open door more smoothly and reliably?",
         "features": ("handle_gap_y", "handle_gap_3d", "left_hand_handle_distance",
@@ -81,7 +82,9 @@ def camera_pose(env, task, after):
     if task == "Humanoid":
         x, y, z = after[:3]
         return (float(x)+3, float(y)-4, 2.5), (float(x), float(y), max(0.5, float(z)))
-    # Fixed view of the door and both hands, away from the displaced goal actor.
+    # Hands start at x=0.9, y=+/-0.5 and face the door at x=0.
+    # Look along -X from behind them, centered between the two palms.
+    # Keep the view fixed so candidate motion does not change the framing.
     origin = env.gym.get_env_origin(env.envs[0])
-    return ((origin.x + 2.8, origin.y - 2.5, origin.z + 2.1),
-            (origin.x, origin.y, origin.z + 0.8))
+    return ((origin.x + 1.65, origin.y, origin.z + 1.15),
+            (origin.x, origin.y, origin.z + 0.75))
