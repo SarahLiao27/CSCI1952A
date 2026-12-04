@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from .tasks import schema_for_task
+
 
 FEATURE_SCHEMA = "humanoid-root-v2"
 
@@ -160,8 +162,8 @@ class Store:
                    WHERE r.task=? AND r.status='complete' ORDER BY v.id""", (task,)
             ).fetchall()
             return [dict(row) for row in rows if
-                    json.loads(row["ma"]).get("schema") == FEATURE_SCHEMA and
-                    json.loads(row["mb"]).get("schema") == FEATURE_SCHEMA]
+                    json.loads(row["ma"]).get("schema") == schema_for_task(task) and
+                    json.loads(row["mb"]).get("schema") == schema_for_task(task)]
 
     def latest_model(self, task):
         with self.connect() as db:
@@ -169,7 +171,7 @@ class Store:
                               (task,)).fetchall()
             for row in rows:
                 payload = json.loads(row["payload"])
-                if payload.get("schema") == FEATURE_SCHEMA:
+                if payload.get("schema") == schema_for_task(task):
                     return row["id"], payload
             return None, None
 

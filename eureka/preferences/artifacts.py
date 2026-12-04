@@ -5,13 +5,14 @@ from pathlib import Path
 import imageio.v2 as imageio
 import numpy as np
 
-from .store import FEATURE_SCHEMA
+from .tasks import profile
 
 
-def load_rollout(directory, seed, steps, checkpoint):
+def load_rollout(directory, seed, steps, checkpoint, task="Humanoid"):
+    contract = profile(task)
     directory = Path(directory)
     metadata = json.loads((directory / "rollout.json").read_text())
-    if (metadata.get("schema") != FEATURE_SCHEMA or metadata.get("seed") != seed
+    if (metadata.get("schema") != contract["schema"] or metadata.get("seed") != seed
             or metadata.get("steps") != steps or metadata.get("max_steps") != steps
             or metadata.get("checkpoint") != str(checkpoint)):
         raise ValueError("Rollout metadata does not match the requested recording")
@@ -22,8 +23,9 @@ def load_rollout(directory, seed, steps, checkpoint):
     if not np.isfinite(dt) or dt <= 0:
         raise ValueError("Invalid simulation timestep")
     with np.load(directory / "transitions.npz", allow_pickle=False) as data:
-        for key, width in (("states", 13), ("next_states", 13), ("actions", 21),
-                           ("observations", 108), ("next_observations", 108)):
+        for key, width in (("states", contract["state_size"]), ("next_states", contract["state_size"]),
+                           ("actions", contract["actions"]), ("observations", contract["observations"]),
+                           ("next_observations", contract["observations"])):
             values = data[key]
             if values.shape != (steps, width) or not np.isfinite(values).all():
                 raise ValueError(f"Incomplete or nonfinite transition field {key}")

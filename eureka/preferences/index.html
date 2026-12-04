@@ -24,7 +24,7 @@ button:hover{border-color:#67dbb5}button:disabled{opacity:.4;cursor:default}butt
 </style>
 </head>
 <body><main>
-<header><div><div class="eyebrow">Eureka</div><h1>Trajectory review</h1><p>Which rollout shows better fast, controlled, upright running?</p></div>
+<header><div><div class="eyebrow">Eureka</div><h1>Trajectory review</h1><p id="question">Which rollout better completes the task?</p></div>
 <label>Reviewer ID<input id="reviewer" maxlength="100" placeholder="Choose a consistent ID" autocomplete="off"></label></header>
 <div class="toolbar"><label>Review round<select id="round"></select></label><span id="progress"></span><a href="/api/export" download="preferences.json">Export dataset</a></div>
 <div id="empty">Waiting for recorded rollouts. This page checks for new rounds automatically.</div>
@@ -52,6 +52,7 @@ function draw(){
 const ps=pairs(), round=state.rounds.find(r=>r.id===roundId), p=ps[index];
 $("empty").hidden=!!p;$("review").hidden=!p;
 if(!p)return;
+$("question").textContent=state.questions?.[round.task]||"Which rollout better completes the task?";
 $("progress").textContent=ps.filter(p=>p.choice).length+" / "+ps.length+" labeled by you · "+round.status;
 $("pair-label").textContent="Comparison "+(index+1)+" of "+ps.length;
 for(const side of ["a","b"]){const src="/media/"+encodeURIComponent(p[side]);if($(side).getAttribute("src")!==src)$(side).src=src}
@@ -67,7 +68,7 @@ const response=await fetch("/api/state?reviewer="+encodeURIComponent($("reviewer
 if(!response.ok)throw Error("Could not load review rounds");
 state=await response.json();
 if(!state.rounds.some(r=>r.id===roundId))roundId=state.rounds[0]?.id||"";
-$("round").replaceChildren(...state.rounds.map(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.id+" · "+r.status;return o}));
+$("round").replaceChildren(...state.rounds.map(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.task+" · "+r.id+" · "+r.status;return o}));
 $("round").value=roundId;
 if(!dirty||force)draw();
 }catch(e){$("status").textContent=e.message}

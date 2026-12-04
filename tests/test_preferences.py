@@ -12,6 +12,7 @@ from preferences.store import Store
 from preferences.workflow import human_round, select
 from preferences.metrics import read_metrics
 from preferences.artifacts import load_rollout
+from preferences.tasks import profile
 from utils.misc import block_until_training
 
 
@@ -131,6 +132,7 @@ class PreferenceTests(unittest.TestCase):
             "file_to_string": lambda path: Path(path).read_text(),
             "create_task": Mock(), "set_freest_gpu": Mock(), "block_until_training": Mock(),
             "get_function_signature": get_function_signature, "read_metrics": metrics,
+            "preference_profile": profile,
             "generate_rewards": lambda *args: (responses, dict.fromkeys(
                 ("prompt_tokens", "completion_tokens", "total_tokens"), 1)),
         }
@@ -145,6 +147,28 @@ class PreferenceTests(unittest.TestCase):
         workspace = root / "run"
         workspace.mkdir()
         return namespace, cfg, workspace, isaac, responses
+
+    def test_main_loads_bidex_door_task_with_preferences_optional(self):
+        import os
+        namespace, cfg, workspace, isaac, responses = self._main_fixture()
+        project = Path(namespace["EUREKA_ROOT_DIR"])
+        source = project / "envs/bidex"
+        source.mkdir()
+        name = "shadow_hand_door_close_inward"
+        (source / (name + ".py")).write_text(
+            "class ShadowHandDoorCloseInward:\n    def compute_reward(self):\n        pass\n")
+        (source / (name + "_obs.py")).write_text("# door observations")
+        cfg.env = SimpleNamespace(task="ShadowHandDoorCloseInward", env_name=name,
+                                  description="close the door")
+        previous = Path.cwd()
+        os.chdir(workspace)
+        try:
+            namespace["main"](cfg)
+            self.assertEqual(Path("env_init_obs.py").read_text(), "# door observations")
+            self.assertIn("class ShadowHandDoorCloseInwardQwen",
+                          (isaac / "tasks" / (name + "qwen.py")).read_text())
+        finally:
+            os.chdir(previous)
 
     def test_main_preserves_response_ids_after_parse_failure(self):
         import os

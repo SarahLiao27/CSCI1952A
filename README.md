@@ -131,11 +131,12 @@ If you find our work useful, please consider citing us!
 Disclaimer: This project is strictly for research purposes, and not an official product from NVIDIA.
 
 
-# Human preferences for Humanoid
+# Optional human preferences
 
 Preference collection runs locally on Oscar's shared filesystem. The default
 `preferences.mode=none` uses task-score selection without recording preference
-rollouts or waiting for people. This workflow currently supports `env=humanoid`.
+rollouts or waiting for people. Enable preferences for either `env=humanoid` or
+`env=shadow_hand_door_close_inward` using the same modes below.
 
 Install video encoding support once in the **eureka** Conda environment:
 
@@ -158,6 +159,11 @@ sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
 # Review every two iterations; use BT between review rounds when enough labels exist
 sbatch submit_batch.sh env=humanoid sample=8 iteration=5 max_iterations=1000 \
   max_parallel_training=1 preferences.mode=every_n preferences.every_n=2
+
+# Review door-closing candidates after every iteration
+sbatch submit_batch.sh env=shadow_hand_door_close_inward sample=8 iteration=5 \
+  max_iterations=1000 max_parallel_training=1 \
+  preferences.mode=every_n preferences.every_n=1
 
 # Use a previously learned preference model without human gates
 sbatch submit_batch.sh env=humanoid preferences.mode=bt
@@ -228,11 +234,22 @@ can win repeatedly; all-new-candidate failure retains it without a labeling gate
 without a labeling gate and logs task-score selection.
 
 After human review, a regularized **linear Bradley–Terry model** is fitted to
-all completed Humanoid labels in the shared dataset. It scores behavior using
+completed labels for the selected task and feature schema in the shared dataset.
+Each task has a separate model. For Humanoid, it scores behavior using
 18 fixed trajectory-summary features: means and standard deviations of torso
 height, root velocities, planar speed, uprightness, angular speed, and action
 energy, plus mean episode length as a fraction of the clip and terminations per second. It uses neither candidate
 IDs nor task scores as input. Ties are soft targets of 0.5.
+
+Door-closing uses means and standard deviations of handle separation, each
+hand’s distance from its handle, door joint angle and speed, action energy, and
+hand joint speed, plus the same episode statistics (18 features total). Its
+recordings include both door joints, the door root state, palm and handle
+positions, 417 observations, and 52 actions. A fixed camera frames the door and
+both hands. The review question asks about smooth, reliable closing.
+Humanoid and door labels can share a data directory; fitting filters them by task
+and schema. Use `preferences.data_dir=preference-data/door-close` if you want a
+separate review queue as well.
 
 On iterations without human review, BT selects among the new recorded shortlist
 and previous winner using one frozen model version
@@ -246,7 +263,8 @@ use the latest round's winner for final evaluation. Ordinary runs retain the
 highest task-scoring reward across rounds. This avoids comparing raw BT scores
 from changing model versions. This implementation ranks candidates; it does not
 yet learn a PBRR transition correction. A small preference dataset can overfit.
-Use fresh human judgments on held-out rollouts to assess model quality. Fixed-duration recordings use feature schema `humanoid-root-v2`;
+Use fresh human judgments on held-out rollouts to assess model quality. Fixed-duration Humanoid recordings use feature schema `humanoid-root-v2`,
+and door recordings use `shadow-hand-door-close-inward-v1`;
 older first-episode clips and labels remain stored but are excluded from the
 new BT fit. A resume records new versioned clips instead of reusing old ones.
 

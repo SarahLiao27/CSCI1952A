@@ -15,7 +15,8 @@ import numpy as np
 
 from . import bt
 from .artifacts import load_rollout
-from .store import FEATURE_SCHEMA, Store
+from .store import Store
+from .tasks import profile
 
 
 ARTIFACT_ERRORS = (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile)
@@ -28,6 +29,7 @@ def human_round(config, iteration):
 
 
 def _record_candidate(config, store, candidate, output_file, isaac_root, task, suffix):
+    feature_schema = profile(task)["schema"]
     candidate = dict(candidate)
     code = Path(candidate["code_path"])
     if not code.is_file():
@@ -53,7 +55,7 @@ def _record_candidate(config, store, candidate, output_file, isaac_root, task, s
     records = []
     for seed in config.seeds:
         settings = [seed, config.rollout_steps, int(config.graphics_device_id),
-                    str(checkpoint), FEATURE_SCHEMA]
+                    str(checkpoint), feature_schema]
         fingerprint = hashlib.sha256(json.dumps(settings).encode()).hexdigest()[:12]
         trajectory_id = f"{candidate['candidate_id']}-seed-{seed}-{fingerprint}"
         # Legacy IDs and saved incumbent IDs remain usable without changing old labels.
@@ -67,10 +69,10 @@ def _record_candidate(config, store, candidate, output_file, isaac_root, task, s
             metadata = existing["metadata"]
             if (metadata.get("seed") == seed and metadata.get("max_steps") == config.rollout_steps
                     and metadata.get("checkpoint") == str(checkpoint)
-                    and metadata.get("schema") == FEATURE_SCHEMA
+                    and metadata.get("schema") == feature_schema
                     and metadata.get("graphics_device_id", 0) == int(config.graphics_device_id)):
                 load_rollout((store.root / existing["video"]).parent, seed,
-                             config.rollout_steps, checkpoint)
+                             config.rollout_steps, checkpoint, task)
                 reused = existing
                 break
         if reused is not None:
@@ -80,7 +82,7 @@ def _record_candidate(config, store, candidate, output_file, isaac_root, task, s
         directory = store.root / "rollouts" / trajectory_id
         directory.mkdir(parents=True, exist_ok=True)
         try:
-            metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
+            metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint, task)
             logging.info("Reusing validated rollout %s", directory)
         except ARTIFACT_ERRORS:
             shutil.copy(code, directory / "reward.py")
@@ -91,7 +93,7 @@ def _record_candidate(config, store, candidate, output_file, isaac_root, task, s
                 "capture_video=False", "+task.enableCameraSensors=True",
                 f"graphics_device_id={config.graphics_device_id}",
                 f"seed={seed}", "wandb_activate=False",
-                f"+preference_record_dir={directory}", f"+preference_steps={config.rollout_steps}",
+                f"+preference_task={task}", f"+preference_record_dir={directory}", f"+preference_steps={config.rollout_steps}",
             ]
             metadata_path = directory / "rollout.json"
             if metadata_path.exists():
@@ -100,7 +102,7 @@ def _record_candidate(config, store, candidate, output_file, isaac_root, task, s
                 result = subprocess.run(command, stdout=log, stderr=log)
                 log.write(f"\nPlayback process exit status: {result.returncode}\n")
             try:
-                metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint)
+                metadata = load_rollout(directory, seed, config.rollout_steps, checkpoint, task)
             except ARTIFACT_ERRORS as exc:
                 reason = (signal.Signals(-result.returncode).name if result.returncode < 0
                           else f"exit {result.returncode}")
@@ -136,7 +138,7 @@ def select(config, iteration, candidates, output_file, isaac_root, task, suffix,
            incumbent=None):
     """Return a full winner record and feedback, including an older winner if selected."""
     store = Store(config.data_dir)
-    round_id = f"{run_id}-iteration-{iteration + 1:03d}-{FEATURE_SCHEMA}"
+    round_id = f"{run_id}-iteration-{iteration + 1:03d}-{profile(task)['schema']}"
     round_state = store.round(round_id)
     incumbent_id = incumbent["candidate_id"] if (
         incumbent and getattr(config, "include_previous_winner", True)) else None

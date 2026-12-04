@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .store import Store
+from .tasks import PROFILES
 
 
 def handler(store):
@@ -36,7 +37,8 @@ def handler(store):
                                ORDER BY p.id""", (reviewer,))]
                         models = [dict(r) for r in db.execute(
                             "SELECT id,task,created FROM models ORDER BY id DESC LIMIT 10")]
-                    self.send_json({"rounds": rounds, "pairs": pairs, "models": models})
+                    self.send_json({"rounds": rounds, "pairs": pairs, "models": models,
+                                    "questions": {task: item["question"] for task, item in PROFILES.items()}})
                 elif url.path == "/api/export":
                     with store.connect() as db:
                         data = {table: [dict(r) for r in db.execute("SELECT * FROM " + table)]

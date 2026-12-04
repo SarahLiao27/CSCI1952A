@@ -2,7 +2,7 @@
 import json
 import numpy as np
 
-from .store import FEATURE_SCHEMA
+from .tasks import schema_for_task
 
 
 def fit(store, task):
@@ -26,7 +26,7 @@ def fit(store, task):
         weights -= rate * gradient
         if np.linalg.norm(gradient) < 1e-7:
             break
-    payload = {"schema": FEATURE_SCHEMA, "mean": mean.tolist(),
+    payload = {"schema": schema_for_task(task), "mean": mean.tolist(),
                "scale": scale.tolist(), "weights": weights.tolist(), "labels": len(rows)}
     with store.connect() as db:
         cursor = db.execute("INSERT INTO models(task,payload) VALUES (?,?)",

@@ -6,12 +6,14 @@ import imageio.v2 as imageio
 import numpy as np
 from isaacgym import gymapi
 
-from preferences.store import FEATURE_SCHEMA
+from preferences.tasks import profile, reset, state as capture_state, behavior, camera_pose
 
 
 def record(runner, cfg):
     import torch
 
+    task = getattr(cfg, "preference_task", "Humanoid")
+    contract = profile(task)
     output = Path(cfg.preference_record_dir)
     output.mkdir(parents=True, exist_ok=True)
     player = runner.create_player()
@@ -24,10 +26,7 @@ def record(runner, cfg):
     camera = env.gym.create_camera_sensor(env.envs[0], props)
     if camera < 0:
         raise RuntimeError("Camera creation failed. Check Vulkan and graphics_device_id.")
-    env.reset_idx(torch.tensor([0], device=env.device, dtype=torch.long))
-    # Humanoid creates self.actions in pre_physics_step, and observations read it.
-    env.pre_physics_step(env.zero_actions())
-    env.compute_observations()
+    reset(env, torch.tensor([0], device=env.device, dtype=torch.long), task)
     observation = player.env_reset(env)
     player.get_batch_size(observation, 1)
     if player.is_rnn:
@@ -45,19 +44,17 @@ def record(runner, cfg):
         for step in range(steps):
             if dones and dones[-1]:
                 # Reset explicitly between episodes. Terminal next_states stay intact.
-                env.reset_idx(torch.tensor([0], device=env.device, dtype=torch.long))
-                env.pre_physics_step(env.zero_actions())
-                env.compute_observations()
+                reset(env, torch.tensor([0], device=env.device, dtype=torch.long), task)
                 observation = player.env_reset(env)
                 if player.is_rnn:
                     player.init_rnn()
                 episode_id += 1
-            state = env.root_states[0].detach().cpu().numpy().copy()
+            state = capture_state(env, task)
             obs = env.obs_buf[0].detach().cpu().numpy().copy()
             with torch.no_grad():
                 action = player.get_action(observation, True)
             observation, reward, done, _ = player.env_step(env, action)
-            after = env.root_states[0].detach().cpu().numpy().copy()
+            after = capture_state(env, task)
             action_array = action[0].detach().cpu().numpy().copy()
             terminal = bool(done[0])
             episode_ids.append(episode_id)
@@ -68,16 +65,10 @@ def record(runner, cfg):
             actions.append(action_array)
             rewards.append(float(reward[0]))
             dones.append(terminal)
-            qx, qy = after[3:5]
-            frame_features.append([
-                float(after[2]), float(after[7]), float(after[8]), float(after[9]),
-                float(np.linalg.norm(after[7:9])), float(1 - 2 * (qx*qx + qy*qy)),
-                float(np.linalg.norm(after[10:13])), float(np.mean(action_array**2)),
-            ])
-            x, y, z = after[:3]
+            frame_features.append(behavior(env, task, after, action_array))
+            position, target = camera_pose(env, task, after)
             env.gym.set_camera_location(
-                camera, env.envs[0], gymapi.Vec3(float(x)+3, float(y)-4, 2.5),
-                gymapi.Vec3(float(x), float(y), max(0.5, float(z))),
+                camera, env.envs[0], gymapi.Vec3(*position), gymapi.Vec3(*target),
             )
             env.gym.fetch_results(env.sim, True)
             env.gym.step_graphics(env.sim)
@@ -103,12 +94,12 @@ def record(runner, cfg):
     if not np.isfinite(features).all():
         raise ValueError("Rollout contains nonfinite features")
     metadata = {
-        "schema": FEATURE_SCHEMA, "features": features.tolist(), "seed": int(cfg.seed),
+        "schema": contract["schema"], "task": task, "features": features.tolist(), "seed": int(cfg.seed),
         "steps": len(states), "max_steps": steps, "dt": dt, "terminal": dones[-1],
         "duration_seconds": len(states) * dt, "episodes": episode_id + 1,
-        "feature_names": [prefix + name for prefix in ("mean_", "std_") for name in
-                          ("height", "vx", "vy", "vz", "speed_xy", "upright",
-                           "angular_speed", "action_energy")] + ["mean_episode_fraction", "terminations_per_second"],
+        "feature_names": [prefix + name for prefix in ("mean_", "std_")
+                          for name in contract["features"]] +
+                         ["mean_episode_fraction", "terminations_per_second"],
         "checkpoint": str(cfg.checkpoint),
     }
     temporary = output / "rollout.json.tmp"

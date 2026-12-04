@@ -12,6 +12,7 @@ import shutil
 import sys
 
 from preferences.metrics import read_metrics
+from preferences.tasks import profile as preference_profile
 from preferences.workflow import select as preference_select
 from utils.local_llm import generate_rewards
 from utils.misc import * 
@@ -31,8 +32,7 @@ def main(cfg):
     if preferences.mode not in ("none", "once", "every_n", "bt"):
         raise ValueError("preferences.mode must be none, once, every_n, or bt")
     if preferences.mode != "none":
-        if cfg.env.task != "Humanoid":
-            raise ValueError("Preference rollout features currently support env=humanoid")
+        preference_profile(cfg.env.task)
         if preferences.every_n < 1 or preferences.max_candidates < 2 or not preferences.seeds:
             raise ValueError("Use every_n >= 1, max_candidates >= 2, and at least one rollout seed")
         if len(set(preferences.seeds)) != len(preferences.seeds) or preferences.rollout_steps < 1:
@@ -55,7 +55,10 @@ def main(cfg):
     logging.info("Task description: " + task_description)
 
     env_name = cfg.env.env_name.lower()
-    env_parent = 'isaac' if f'{env_name}.py' in os.listdir(f'{EUREKA_ROOT_DIR}/envs/isaac') else 'dexterity'
+    env_parent = next((folder for folder in ("isaac", "bidex", "dexterity")
+                       if Path(EUREKA_ROOT_DIR, "envs", folder, f"{env_name}.py").is_file()), None)
+    if env_parent is None:
+        raise FileNotFoundError(f"No environment source found for {env_name}")
     task_file = f'{EUREKA_ROOT_DIR}/envs/{env_parent}/{env_name}.py'
     task_obs_file = f'{EUREKA_ROOT_DIR}/envs/{env_parent}/{env_name}_obs.py'
     shutil.copy(task_obs_file, f"env_init_obs.py")
