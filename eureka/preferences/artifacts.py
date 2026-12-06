@@ -17,8 +17,16 @@ def load_rollout(directory, seed, steps, checkpoint, task="Humanoid"):
             or metadata.get("checkpoint") != str(checkpoint)):
         raise ValueError("Rollout metadata does not match the requested recording")
     features = np.asarray(metadata["features"], dtype=float)
-    if features.shape != (18,) or not np.isfinite(features).all():
-        raise ValueError("Rollout features must contain 18 finite values")
+
+    expected_feature_count = 2 * len(contract["features"]) + 2
+    if features.shape != (expected_feature_count,) or not np.isfinite(features).all():
+        raise ValueError(
+            f"Rollout features must contain {expected_feature_count} finite values "
+            f"for task {task}"
+        )
+    # if features.shape != (18,) or not np.isfinite(features).all():
+    #     raise ValueError("Rollout features must contain 18 finite values")
+
     dt = float(metadata["dt"])
     if not np.isfinite(dt) or dt <= 0:
         raise ValueError("Invalid simulation timestep")
