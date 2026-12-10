@@ -30,7 +30,7 @@ wandb_project: "" # wandb project if logging with wandb
 # Optional preferences and BT selection for Humanoid or ShadowHandDoorCloseInward.
 preferences:
   resume_from: null # boundary checkpoint from an interrupted preference-enabled run
-  mode: none # none, once (after iteration 1), every_n, or bt
+  mode: none # none, text (comments every iteration, task-score selection), once, every_n, or bt
   every_n: 1
   data_dir: ${oc.env:EUREKA_PREFERENCE_DIR,preference-data} # relative to repository root
   max_candidates: 3 # new task-scoring candidates recorded each iteration

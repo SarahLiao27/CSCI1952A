@@ -37,12 +37,14 @@ def handler(store):
                                ORDER BY p.id""", (reviewer,))]
                         models = [dict(r) for r in db.execute(
                             "SELECT id,task,created FROM models ORDER BY id DESC LIMIT 10")]
-                    self.send_json({"rounds": rounds, "pairs": pairs, "models": models,
+                        text_comments = [dict(r) for r in db.execute(
+                            "SELECT * FROM text_comments WHERE annotator=?", (reviewer,))]
+                    self.send_json({"text_comments": text_comments, "rounds": rounds, "pairs": pairs, "models": models,
                                     "questions": {task: item["question"] for task, item in PROFILES.items()}})
                 elif url.path == "/api/export":
                     with store.connect() as db:
                         data = {table: [dict(r) for r in db.execute("SELECT * FROM " + table)]
-                                for table in ("rounds", "trajectories", "pairs", "votes", "models")}
+                                for table in ("rounds", "trajectories", "pairs", "votes", "models", "text_comments")}
                     self.send_json(data)
                 elif url.path.startswith("/media/"):
                     trajectory_id = url.path[len("/media/"):]
@@ -104,6 +106,9 @@ def handler(store):
                 if self.path == "/api/vote":
                     store.vote(int(body["pair_id"]), body["annotator"],
                                body["choice"], body.get("comment", ""))
+                    self.send_json({"saved": True})
+                elif self.path == "/api/text":
+                    store.save_text(body["round_id"], body["annotator"], body["comment"])
                     self.send_json({"saved": True})
                 elif self.path == "/api/finish":
                     winner = store.finish_round(body["round_id"])

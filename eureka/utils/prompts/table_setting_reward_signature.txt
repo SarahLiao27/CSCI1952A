@@ -1,0 +1,40 @@
+For FrankaTableSetting, generate one self-contained TorchScript-compatible function:
+
+def compute_reward(
+    object_pos: torch.Tensor,
+    object_quat: torch.Tensor,
+    object_lin_vel: torch.Tensor,
+    object_ang_vel: torch.Tensor,
+    gripper_pos: torch.Tensor,
+    gripper_quat: torch.Tensor,
+    gripper_opening: torch.Tensor,
+    actions: torch.Tensor,
+    object_lifted: torch.Tensor,
+    table_top_z: float
+) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+
+Use this interface; all arguments are existing environment attributes.
+Object shapes are [N, 3, 3], [N, 3, 4], [N, 3, 3], [N, 3, 3], respectively.
+Object order is fixed plate, movable fork, movable cup. Coordinates are local to each env.
+Gripper position is the finger-pad center [N,3]; quaternion [N,4] is xyzw.
+Gripper opening [N] is total finger-joint separation in meters. Actions have shape [N,9].
+object_lifted is a bool tensor [N,2], recording whether fork/cup have each been lifted
+at least 3 cm clear of the tabletop this episode. It updates after reward computation.
+
+Give dense guidance for approaching an object, aligning and closing the fingers,
+lifting, transporting, releasing, and retracting. Do not rely solely on sparse
+placement bonuses or bonuses for leaving objects stationary at their starting poses.
+Use smooth distances from the gripper to the object's grasp region. Cup root is its
+bottom center; its center is 4.5 cm higher when upright. Fork root is near its handle.
+The plate is fixed and must not be manipulated. Left/right arrangement is a human
+preference, not a built-in success condition. Do not invent a universal arrangement.
+Validity requires both objects supported on the tabletop, inside the target region,
+upright, separated, settled, released, and previously lifted. Merely pushing objects
+or dropping them onto the floor cannot succeed. Use table_top_z rather than hard-coded
+world heights. Fork collision thickness is 4 mm; cup height is 9 cm and radius is 3.5 cm.
+
+Return a reward [N] and a dictionary of scalar-per-env components [N]. Higher reward
+must indicate better behavior. Each transformed term must have a named temperature.
+Use only the listed inputs and local constants. No nested functions, helpers, lambdas,
+NumPy, or undefined variables. Keep the complete implementation concise and return
+one Python code block. Device placement must match the inputs.

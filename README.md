@@ -135,8 +135,9 @@ Disclaimer: This project is strictly for research purposes, and not an official 
 
 Preference collection runs locally on Oscar's shared filesystem. The default
 `preferences.mode=none` uses task-score selection without recording preference
-rollouts or waiting for people. Enable preferences for either `env=humanoid` or
-`env=shadow_hand_door_close_inward` using the same modes below.
+rollouts or waiting for people. Enable review for `env=humanoid`, `env=shadow_hand_door_close_inward`, or
+`env=franka_table_setting` using the same modes below (with the task’s base
+Isaac Gym configuration files installed).
 
 Install video encoding support once in the **eureka** Conda environment:
 
@@ -172,8 +173,56 @@ sbatch submit_batch.sh env=humanoid preferences.mode=bt
 Other Eureka arguments, including `num_eval=0` to skip final evaluation, can be
 passed to `sbatch`. Preference recording is independent of `capture_video`;
 keep that training-video option false. The batch script requests two GPUs and
-48 GB of system RAM. Waiting for labels keeps the allocation alive and counts
+the system RAM specified by `#SBATCH --mem` (override with `sbatch --mem=64G`). Waiting for labels keeps the allocation alive and counts
 against its walltime. Choose a walltime sufficient for training and review.
+
+## Comparing base, text-only, and pairwise + text
+
+Use identical task, sample count, iteration count, model, and training budget in
+all three runs. The active batch launch defaults to base Eureka and accepts
+command-line overrides. For example:
+
+```bash
+# Base Eureka: task-score selection and automatic reflection
+sbatch --mem=64G submit_batch.sh env=franka_table_setting preferences.mode=none
+
+# Text-only: task-score selection, automatic reflection, and reviewer comments
+sbatch --mem=64G submit_batch.sh env=franka_table_setting preferences.mode=text
+
+# Pairwise + text: human selection and comments after every iteration
+sbatch --mem=64G submit_batch.sh env=franka_table_setting \
+  preferences.mode=every_n preferences.every_n=1
+```
+
+In `preferences.mode=text`, Eureka records only the highest task-scoring valid
+candidate of each iteration, for every configured rollout seed. Open the same
+review interface, choose the **Text** round, watch the seed videos, enter a
+reviewer ID and a nonempty behavioral comment, click **Save feedback**, then
+**Finish review and resume training**. Comments supplement the automatic training
+statistics in the next Qwen prompt; they do not replace them. Up to 1,200 characters
+of reviewer comments enter that prompt; full comments remain saved and exported.
+The last iteration also collects feedback, although no further generation uses it.
+
+Text mode always requests review each iteration with a valid candidate. It ignores
+`every_n`, `max_candidates`, `include_previous_winner`, `use_bt`, and `min_bt_labels`
+for selection. It never creates pairwise votes, trains a BT model, or uses existing
+BT models. Like base Eureka, the final reward is the highest task-scoring selected
+reward across iterations. If all candidates fail, it skips that iteration as base
+Eureka does. A playback failure stops at the recoverable boundary rather than
+silently choosing a lower-scoring candidate.
+
+Text rounds and comments are stored separately from pairwise labels in the same
+SQLite database. Existing datasets migrate automatically. You may use separate
+`EUREKA_PREFERENCE_DIR` directories per condition to keep review queues separate;
+point the review server at the same directory used by that job. Preserve rollout
+features and checkpoints so both conditions can later be scored by one frozen BT
+model. Text comments themselves provide no BT training labels.
+
+Text review uses the same boundary checkpoint and `wait_timeout_seconds` behavior.
+Resume with `preferences.mode=text`, the original settings, and
+`preferences.resume_from=.../preference_checkpoint_iter<N>.json`. Completed reviews
+reuse saved comments and participants; pending reviews preserve the selected policy.
+Waiting holds the Slurm allocation and consumes walltime.
 
 ## Review interface
 
@@ -318,3 +367,54 @@ Checks for the preference data path and selection regressions can be run with:
 ```bash
 PYTHONPATH=eureka python -m unittest discover -s tests -v
 ```
+
+
+## Table-setting task v2
+
+The Eureka template and direct Isaac Gym task are identical before reward injection.
+The task YAML specifies a floor-mounted base at `[1,0,0]`, a downward-facing open
+gripper reset pose, and action scale 2.0. Movable objects start at x=0.35,
+closer to the robot while remaining outside the target region. The finger-pad center is used as the
+end-effector position. The 47-D policy observation layout remains the same, but its
+end-effector position now refers to the pads rather than the wrist link.
+
+The table-specific reward prompt exposes object states, gripper position and
+orientation, total finger opening, actions, per-object lift history, and tabletop
+height. Qwen can reward approach, grasp, lift, transport, release, and retraction.
+The generated reward continues to drive PPO; direct task runs have a sparse
+success reward. There is no guarantee that any particular generated reward solves
+the manipulation task; validate its component logs and policy rollouts.
+
+A successful episode requires both fork and cup to have been lifted at least 3 cm
+clear of the tabletop, then placed within the target region. Their collision bounds
+must be supported within 8 mm of the tabletop and wholly inside the table's XY
+footprint. Both must be upright and slow, with conservative non-overlapping XY
+bounds and minimum planar center distances. The finger-pad center must withdraw
+at least 6 cm from both collision-bound centers. All final-placement requirements
+must hold for 60 consecutive steps (about one second). Objects falling more than
+15 cm below the tabletop end the episode as failures. No preferred left/right
+arrangement is built into the task score.
+
+Support is checked geometrically, not with a contact-force sensor. Fork geometry
+uses a conservative bounding box; cup geometry uses a cylinder. Bounding-footprint
+separation is conservative and may reject close arrangements that would be physically
+non-overlapping. `supportHeightTolerance`, `requireLift`, `liftHeight`,
+`releaseDistance`, `successHoldSteps`, and `successWindow` are configurable in the
+base task YAML. Use identical settings in all experimental conditions.
+
+`episode_success_rate` measures successful episodes among the last 1,000 completed
+episodes (or all completed episodes before that many exist), including timeouts and
+falls as failures. It is preserved across episode resets. Eureka selects using the
+latest logged episode rate, rather than its historical peak. Per-condition metrics
+`placement_on_table`, `placement_inside`, `placement_upright`, `placement_settled`,
+`placement_separated`, `placement_released`, and `placement_lifted` help diagnose
+failures. This rolling training statistic is not a separate held-out policy evaluation.
+
+Start fresh table-setting runs after this update. Old table-setting boundary
+checkpoints are rejected because their physics, reward interface and metric differ.
+Old policy checkpoints are also not valid comparison baselines for this setup.
+The rollout schema is now `franka-table-setting-manipulation-v2`; existing old labels
+and models remain stored but are excluded from the new table BT fit. Humanoid and
+door schemas are unchanged. The two table-setting base YAML files are explicitly allowed by `.gitignore`
+so they can be committed; Qwen-suffixed copies remain ignored and are generated
+at runtime.

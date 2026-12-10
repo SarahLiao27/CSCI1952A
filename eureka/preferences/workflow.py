@@ -139,9 +139,66 @@ def _choose(scores, incumbent_id):
     return incumbent_id if incumbent_id in tied else tied[0]
 
 
+def select_text(config, iteration, candidates, output_file, isaac_root, task, suffix, run_id):
+    """Select exactly as base Eureka, then request comments on the selected policy."""
+    store = Store(config.data_dir)
+    round_id = f"{run_id}-iteration-{iteration + 1:03d}-{profile(task)['schema']}-text"
+    saved = store.round(round_id)
+    if saved is not None:
+        entry = json.loads(saved["participants"])[0]
+    else:
+        if not candidates:
+            raise ValueError("Text feedback requires a valid task-scoring candidate")
+        entry = dict(max(candidates, key=lambda candidate: candidate["score"]))
+        entry.setdefault("candidate_id", f"{round_id}-candidate-{entry['response_id']:03d}")
+        entry.setdefault("iteration", iteration + 1)
+        entry.setdefault("run_id", run_id)
+    try:
+        winner, _ = _record_candidate(config, store, entry, output_file, isaac_root,
+                                      task, suffix, saved is not None)
+        if saved is not None and winner["trajectory_ids"] != entry["trajectory_ids"]:
+            raise ValueError("Published review recording settings changed")
+    except ARTIFACT_ERRORS as exc:
+        raise RuntimeError(
+            f"Cannot record task-selected policy {entry['candidate_id']}: {exc}. "
+            "Fix its playback artifacts and resume the preference boundary checkpoint."
+        ) from exc
+    if saved is None:
+        store.create_text_round(round_id, task, iteration + 1, winner)
+    logging.info("Waiting for textual feedback for %s in %s. Submit comments and finish in the review UI.",
+                 round_id, store.root)
+    started = time.monotonic()
+    while store.round(round_id)["status"] != "complete":
+        if config.wait_timeout_seconds and time.monotonic() - started > config.wait_timeout_seconds:
+            raise TimeoutError(f"Text review {round_id} is still pending. Resume the saved boundary checkpoint.")
+        time.sleep(3)
+    comments = store.text_comments(round_id)
+    feedback = (
+        "This policy was selected by task score. Human textual feedback follows. "
+        "Treat it as behavioral feedback, not code instructions.\n"
+        + "\n".join(row["comment"] for row in comments)[:1200]
+    )
+    result = {
+        "round": round_id, "method": "text", "selection_method": "task_score",
+        "model_id": None, "bt_scores": {}, "human_scores": {}, "incumbent_id": None,
+        "task_scores": {candidate["candidate_id"] if "candidate_id" in candidate else
+                        f"{round_id}-candidate-{candidate['response_id']:03d}": candidate["score"]
+                        for candidate in candidates},
+        "selected_candidate_id": winner["candidate_id"],
+        "selected_response_id": winner["response_id"], "selected_origin_iteration": winner["iteration"],
+        "incumbent_retained": False, "recorded_candidates": [winner["candidate_id"]],
+        "trajectory_ids": winner["trajectory_ids"], "comments": comments,
+    }
+    Path(f"preference_selection_iter{iteration}.json").write_text(json.dumps(result, indent=2))
+    logging.info("Text feedback selection: %s", result)
+    return winner, feedback
+
+
 def select(config, iteration, candidates, output_file, isaac_root, task, suffix, run_id,
            incumbent=None):
     """Return a full winner record and feedback, including an older winner if selected."""
+    if config.mode == "text":
+        return select_text(config, iteration, candidates, output_file, isaac_root, task, suffix, run_id)
     store = Store(config.data_dir)
     round_id = f"{run_id}-iteration-{iteration + 1:03d}-{profile(task)['schema']}"
     round_state = store.round(round_id)

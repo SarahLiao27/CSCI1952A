@@ -29,11 +29,12 @@ def main(cfg):
         raise ValueError("max_parallel_training must be at least 1")
 
     preferences = cfg.preferences
-    if preferences.mode not in ("none", "once", "every_n", "bt"):
-        raise ValueError("preferences.mode must be none, once, every_n, or bt")
+    if preferences.mode not in ("none", "text", "once", "every_n", "bt"):
+        raise ValueError("preferences.mode must be none, text, once, every_n, or bt")
     if preferences.mode != "none":
         preference_profile(cfg.env.task)
-        if preferences.every_n < 1 or preferences.max_candidates < 2 or not preferences.seeds:
+        if (not preferences.seeds or (preferences.mode != "text" and
+                (preferences.every_n < 1 or preferences.max_candidates < 2))):
             raise ValueError("Use every_n >= 1, max_candidates >= 2, and at least one rollout seed")
         if len(set(preferences.seeds)) != len(preferences.seeds) or preferences.rollout_steps < 1:
             raise ValueError("Rollout seeds must be unique and rollout_steps must be positive")
@@ -72,7 +73,8 @@ def main(cfg):
     code_output_tip = file_to_string(f'{prompt_dir}/code_output_tip.txt')
     code_feedback = file_to_string(f'{prompt_dir}/code_feedback.txt')
     initial_user = file_to_string(f'{prompt_dir}/initial_user.txt')
-    reward_signature = file_to_string(f'{prompt_dir}/reward_signature.txt')
+    signature_file = 'table_setting_reward_signature.txt' if task == 'FrankaTableSetting' else 'reward_signature.txt'
+    reward_signature = file_to_string(f'{prompt_dir}/{signature_file}')
     policy_feedback = file_to_string(f'{prompt_dir}/policy_feedback.txt')
     execution_error_feedback = file_to_string(f'{prompt_dir}/execution_error_feedback.txt')
 
@@ -104,6 +106,8 @@ def main(cfg):
         if not resume_path.is_absolute():
             resume_path = Path(EUREKA_ROOT_DIR).parent / resume_path
         resume = json.loads(resume_path.read_text())
+        if task == "FrankaTableSetting" and resume.get("task_version") != preference_profile(task)["schema"]:
+            raise ValueError("Table-setting task version changed. Start a new run; old boundary checkpoints use different physics and metrics.")
         if resume["task"] != task or resume["suffix"] != suffix or resume["sample"] != cfg.sample:
             raise ValueError("Resume requires the same task, suffix, and sample count")
         saved_settings = dict(resume["preference_settings"])
@@ -225,6 +229,8 @@ def main(cfg):
                     f"self.extras['gpt_reward'] = self.rew_buf.mean()",
                     f"for rew_state in self.rew_dict: self.extras[rew_state] = self.rew_dict[rew_state].mean()",
                 ]
+                if task == "FrankaTableSetting":
+                    reward_signature.insert(0, "self.eureka_reward = True")
                 indent = " " * 8
                 reward_signature = "\n".join([indent + line for line in reward_signature])
                 if "def compute_reward(self)" in task_code_string:
@@ -299,7 +305,7 @@ def main(cfg):
             candidate.setdefault("iteration", iter + 1)
             candidate.setdefault("run_id", preference_run_id)
 
-        retain_incumbent = (preferences.mode != "none" and
+        retain_incumbent = (preferences.mode not in ("none", "text") and
                             preferences.include_previous_winner and incumbent is not None)
         if not candidates and not retain_incumbent:
             execute_rates.append(0.)
@@ -311,6 +317,7 @@ def main(cfg):
 
         if preferences.mode != "none":
             state = {
+                "task_version": preference_profile(task)["schema"],
                 "task": task, "suffix": suffix, "sample": cfg.sample, "iteration": iter,
                 "run_id": preference_run_id, "messages": messages, "candidates": candidates,
                 "responses": responses, "incumbent": incumbent, "max_successes": max_successes,
@@ -332,7 +339,7 @@ def main(cfg):
                 preferences, iter, candidates, output_file, ISAAC_ROOT_DIR,
                 task, suffix, preference_run_id, incumbent=incumbent,
             )
-            incumbent = winner
+            incumbent = winner if preferences.mode != "text" else None
         else:
             winner = max(candidates, key=lambda candidate: candidate["score"])
         best_sample_idx = winner["response_id"]
@@ -342,8 +349,8 @@ def main(cfg):
         execute_rate = len(candidates) / cfg.sample
 
         # Preference scores from changing models are not comparable across rounds.
-        # In preference mode, keep the latest round's chosen reward for final evaluation.
-        if preferences.mode != "none" or max_success > max_success_overall:
+        # Pairwise modes use the latest winner; base/text retain the best task score.
+        if preferences.mode not in ("none", "text") or max_success > max_success_overall:
             max_success_overall = max_success
             max_success_reward_correlation_overall = max_success_reward_correlation
             max_reward_code_path = winner["code_path"]

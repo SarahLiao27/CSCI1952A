@@ -37,8 +37,15 @@ button:hover{border-color:#67dbb5}button:disabled{opacity:.4;cursor:default}butt
 <button data-choice="a" aria-pressed="false">Prefer A</button><button data-choice="tie" aria-pressed="false">Tie</button><button data-choice="b" aria-pressed="false">Prefer B</button></div>
 <label>Comment <span class="muted">Optional. Describe what influenced your decision.</span><textarea id="comment" maxlength="4000"></textarea></label>
 <div class="actions"><div><button id="back">Previous</button> <button id="next">Next</button></div><button id="save" class="primary">Save preference</button><button id="finish">Finish round and resume training</button></div>
+</section>
+<section id="text-review" hidden>
+<p class="muted">Text-only feedback. The policy has already been selected by task score. Watch its rollout seeds and describe how its behavior should improve.</p>
+<label>Rollout seed<select id="text-seed"></select></label>
+<div class="card" style="max-width:800px;margin:20px auto"><h2>Selected policy</h2><video id="text-video" controls playsinline preload="metadata"></video></div>
+<label>Behavioral feedback <span class="muted">Required. Describe what to preserve or change in the next iteration.</span><textarea id="text-comment" maxlength="4000"></textarea></label>
+<div class="actions"><button id="text-save" class="primary">Save feedback</button><button id="text-finish">Finish review and resume training</button></div>
 </section><p id="status" role="status" aria-live="polite"></p>
-<p class="muted">Labels and comments are saved in the shared dataset. Finishing a round locks its labels. A tied candidate ranking retains the previous winner when present, then uses stable candidate-ID order.</p>
+<p class="muted">Labels and comments are saved in the shared dataset. Finishing a round locks its labels and comments. Text reviews guide reward generation; they do not create BT labels. A tied candidate ranking retains the previous winner when present, then uses stable candidate-ID order.</p>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -48,7 +55,25 @@ function pairs(){return state.pairs.filter(p=>p.round_id===roundId)}
 function current(){return pairs()[index]}
 function choose(value){choice=value;document.querySelectorAll("[data-choice]").forEach(b=>{
 b.classList.toggle("selected",b.dataset.choice===value);b.setAttribute("aria-pressed",String(b.dataset.choice===value))})}
+function drawText(round){
+$("empty").hidden=true;$("review").hidden=true;$("text-review").hidden=false;
+$("question").textContent="How should this policy's behavior improve?";
+const winner=JSON.parse(round.participants)[0], ids=winner.trajectory_ids;
+index=Math.min(index,ids.length-1);
+$("text-seed").replaceChildren(...ids.map((id,i)=>{const o=document.createElement("option");o.value=i;const seed=id.match(/-seed-(-?\d+)/);o.textContent=seed?"Seed "+seed[1]:"Rollout "+(i+1);return o}));
+$("text-seed").value=index;
+const src="/media/"+encodeURIComponent(ids[index]);if($("text-video").getAttribute("src")!==src)$("text-video").src=src;
+const saved=(state.text_comments||[]).find(c=>c.round_id===roundId);
+$("text-comment").value=saved?.comment||"";
+$("progress").textContent=(saved?"Your feedback saved":"Awaiting your feedback")+" · "+round.status;
+const closed=round.status!=="pending";
+$("text-comment").disabled=closed;$("text-save").disabled=closed;$("text-finish").disabled=closed;
+dirty=false;
+}
 function draw(){
+const selected=state.rounds.find(r=>r.id===roundId);
+if(selected?.mode==="text"){drawText(selected);return}
+$("text-review").hidden=true;
 const ps=pairs(), round=state.rounds.find(r=>r.id===roundId), p=ps[index];
 $("empty").hidden=!!p;$("review").hidden=!p;
 if(!p)return;
@@ -68,7 +93,7 @@ const response=await fetch("/api/state?reviewer="+encodeURIComponent($("reviewer
 if(!response.ok)throw Error("Could not load review rounds");
 state=await response.json();
 if(!state.rounds.some(r=>r.id===roundId))roundId=state.rounds[0]?.id||"";
-$("round").replaceChildren(...state.rounds.map(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=r.task+" · "+r.id+" · "+r.status;return o}));
+$("round").replaceChildren(...state.rounds.map(r=>{const o=document.createElement("option");o.value=r.id;o.textContent=(r.mode==="text"?"Text · ":"Pairwise · ")+r.task+" · "+r.id+" · "+r.status;return o}));
 $("round").value=roundId;
 if(!dirty||force)draw();
 }catch(e){$("status").textContent=e.message}
@@ -79,6 +104,14 @@ const data=await r.json();if(!r.ok)throw Error(data.error||"Could not save");ret
 }
 document.querySelectorAll("[data-choice]").forEach(b=>b.onclick=()=>{choose(b.dataset.choice);dirty=true});
 $("comment").oninput=()=>dirty=true;
+$("text-comment").oninput=()=>dirty=true;
+$("text-seed").onchange=()=>{index=Number($("text-seed").value);const round=state.rounds.find(r=>r.id===roundId);const id=JSON.parse(round.participants)[0].trajectory_ids[index];$("text-video").src="/media/"+encodeURIComponent(id)};
+$("text-save").onclick=async()=>{
+if(!$("reviewer").value.trim()||!$("text-comment").value.trim()){$("status").textContent="Enter a reviewer ID and behavioral feedback.";return}
+$("text-save").disabled=true;
+try{await post("/api/text",{round_id:roundId,annotator:$("reviewer").value,comment:$("text-comment").value});dirty=false;await refresh(true);$("status").textContent="Feedback saved."}
+catch(e){$("status").textContent=e.message}finally{$("text-save").disabled=state.rounds.find(r=>r.id===roundId)?.status!=="pending"}
+};
 $("reviewer").onchange=()=>{localStorage.setItem("eureka-reviewer",$("reviewer").value);index=0;dirty=false;refresh()};
 $("round").onchange=()=>{if(dirty&&!confirm("Discard unsaved changes?")){$("round").value=roundId;return}roundId=$("round").value;index=0;draw()};
 function move(delta){if(dirty&&!confirm("Discard unsaved changes?"))return;index+=delta;draw()}
@@ -93,10 +126,11 @@ if(index<pairs().length-1){index++;draw()}
 }catch(e){$("status").textContent=e.message}finally{$("save").disabled=state.rounds.find(r=>r.id===roundId)?.status!=="pending"}
 };
 $("finish").onclick=async()=>{
-if(dirty){$("status").textContent="Save your current preference first.";return}
+if(dirty){$("status").textContent="Save your current feedback first.";return}
 if(!confirm("Close this round and let Eureka continue?"))return;
 try{await post("/api/finish",{round_id:roundId});await refresh(true);$("status").textContent="Round complete. Eureka will pick up the result."}
 catch(e){$("status").textContent=e.message}
 };
+$("text-finish").onclick=$("finish").onclick;
 refresh();setInterval(()=>{if(!dirty)refresh()},10000);
 </script></body></html>

@@ -5,7 +5,8 @@ The plate provides a spatial reference for preference-dependent placement.
 
 Ground-truth success checks only basic placement validity:
 the fork and cup are inside the designated tabletop region, upright,
-settled, and separated from each other and the plate.
+settled, released, supported on the tabletop, and separated from each other
+and the plate, after both movable objects have been lifted.
 
 Preference-dependent arrangements are intentionally excluded from the
 ground-truth success predicate. They are learned through human pairwise
@@ -69,7 +70,7 @@ class FrankaTableSetting(VecTask):
         self.target_y_max = float(env_cfg["targetRegion"]["yMax"])
 
         self.success_hold_steps = int(
-            env_cfg.get("successHoldSteps", 10)
+            env_cfg.get("successHoldSteps", 60)
         )
         self.max_linear_speed = float(
             env_cfg.get("maxLinearSpeed", 0.10)
@@ -80,6 +81,14 @@ class FrankaTableSetting(VecTask):
         self.upright_cos_threshold = float(
             env_cfg.get("uprightCosThreshold", 0.90)
         )
+
+        self.support_height_tolerance = float(env_cfg.get("supportHeightTolerance", 0.008))
+        self.require_lift = bool(env_cfg.get("requireLift", True))
+        self.lift_height = float(env_cfg.get("liftHeight", 0.03))
+        self.release_distance = float(env_cfg.get("releaseDistance", 0.06))
+        self.success_window = int(env_cfg.get("successWindow", 1000))
+        if self.success_window < 1 or self.success_hold_steps < 1:
+            raise ValueError("successWindow and successHoldSteps must be positive")
 
         self.min_plate_fork_distance = float(
             env_cfg.get("minPlateForkDistance", 0.17)
@@ -135,20 +144,11 @@ class FrankaTableSetting(VecTask):
         self.franka_dof_pos = self.franka_dof_state[..., 0]
         self.franka_dof_vel = self.franka_dof_state[..., 1]
 
-        self.franka_default_dof_pos = to_torch(
-            [
-                1.157,
-                -1.066,
-                -0.155,
-                -2.239,
-                -1.841,
-                1.003,
-                0.469,
-                0.035,
-                0.035,
-            ],
-            device=self.device,
-        )
+        default_pose = self.cfg["env"].get("robotDefaultDofPos",
+            [0.0, -0.6, 0.0, -1.8, 0.0, 1.2, 0.785, 0.04, 0.04])
+        if len(default_pose) != 9:
+            raise ValueError("robotDefaultDofPos must contain nine joint positions")
+        self.franka_default_dof_pos = to_torch(default_pose, device=self.device)
 
         self.franka_dof_targets = torch.zeros(
             (self.num_envs, self.num_dofs),
@@ -200,6 +200,13 @@ class FrankaTableSetting(VecTask):
         self.gt_rew_buf = torch.zeros(
             self.num_envs, dtype=torch.float, device=self.device
         )
+
+        self.object_lifted = torch.zeros((self.num_envs, 2), dtype=torch.bool, device=self.device)
+        self.episode_outcomes = torch.zeros(self.success_window, device=self.device)
+        self.outcome_count = 0
+        self.outcome_cursor = 0
+        self.completed_episodes = 0
+        self.successful_episodes = 0
 
         self.reset_idx(torch.arange(self.num_envs, device=self.device))
         self.compute_observations()
@@ -398,7 +405,7 @@ class FrankaTableSetting(VecTask):
         # Initial actor poses
         # ------------------------------------------------------------
         franka_start_pose = gymapi.Transform()
-        franka_start_pose.p = gymapi.Vec3(1.0, 0.0, self.table_top_z)
+        franka_start_pose.p = gymapi.Vec3(*self.cfg["env"].get("robotBasePosition", [1.0, 0.0, 0.0]))
         franka_start_pose.r = gymapi.Quat(0.0, 0.0, 1.0, 0.0)
 
         table_pose = gymapi.Transform()
@@ -667,11 +674,16 @@ class FrankaTableSetting(VecTask):
         self.object_lin_vel = object_states[..., 7:10]
         self.object_ang_vel = object_states[..., 10:13]
 
-        # Franka hand position relative to the environment origin.
-        hand_pos = self.rigid_body_states[
-            :, self.hand_handle, 0:3
-        ]
-        self.hand_pos = hand_pos - self.env_origins
+        # Center of the finger pads, rather than the wrist link origin.
+        finger_midpoint = 0.5 * (self.rigid_body_states[:, self.lfinger_handle, :3]
+                                  + self.rigid_body_states[:, self.rfinger_handle, :3])
+        pad_offset = torch.zeros((self.num_envs, 3), device=self.device)
+        pad_offset[:, 2] = 0.04
+        # Finger links survive fixed-joint collapsing and share the gripper frame.
+        self.gripper_quat = self.rigid_body_states[:, self.lfinger_handle, 3:7]
+        self.gripper_pos = finger_midpoint + quat_apply(self.gripper_quat, pad_offset) - self.env_origins
+        self.gripper_opening = self.franka_dof_pos[:, 7:9].sum(dim=-1)
+        self.hand_pos = self.gripper_pos  # Retain the established 47-D observation layout.
 
         # Normalize joint positions to approximately [-1, 1].
         dof_pos_scaled = (
@@ -712,141 +724,102 @@ class FrankaTableSetting(VecTask):
 
         return self.obs_buf
 
+    def _placement_checks(self):
+        """Conservative collision bounds in local coordinates; cup uses cylinder bounds."""
+        q = self.object_quat
+        # World-space axes of each object's local coordinate frame (xyzw quaternions).
+        axes = []
+        for index in range(3):
+            unit = torch.zeros((self.num_envs, 3, 3), device=self.device)
+            unit[..., index] = 1.0
+            axes.append(quat_apply(q.reshape(-1, 4), unit.reshape(-1, 3)).view(self.num_envs, 3, 3))
+        x_axis, y_axis, z_axis = axes
+        # Bounds derived from the checked-in URDF collision geometry.
+        half = torch.tensor([[0.10, 0.10, 0.006], [0.09125, 0.0105, 0.002],
+                             [0.035, 0.035, 0.045]], device=self.device)
+        offset = torch.tensor([[0.0, 0.0, 0.0], [0.02875, 0.0, 0.0],
+                               [0.0, 0.0, 0.045]], device=self.device)
+        centers = self.object_pos + x_axis * offset[:, 0:1] + z_axis * offset[:, 2:3]
+        extent = (x_axis.abs() * half[:, 0:1] + y_axis.abs() * half[:, 1:2]
+                  + z_axis.abs() * half[:, 2:3])
+        # A tilted cylinder's footprint/support differs from its enclosing box.
+        extent[:, 2] = (0.035 * torch.sqrt(torch.clamp(1.0 - z_axis[:, 2] ** 2, min=0.0))
+                         + 0.045 * z_axis[:, 2].abs())
+        bottom = centers[:, 1:3, 2] - extent[:, 1:3, 2]
+        supported = (bottom - self.table_top_z).abs() <= self.support_height_tolerance
+        on_table = ((centers[:, 1:3, :2] - extent[:, 1:3, :2]
+                     >= torch.tensor([self.table_center[0] - self.table_length / 2,
+                                      self.table_center[1] - self.table_width / 2], device=self.device)).all(dim=-1)
+                    & (centers[:, 1:3, :2] + extent[:, 1:3, :2]
+                       <= torch.tensor([self.table_center[0] + self.table_length / 2,
+                                        self.table_center[1] + self.table_width / 2], device=self.device)).all(dim=-1))
+        pos = self.object_pos[:, 1:3]
+        inside = ((pos[..., 0] >= self.target_x_min) & (pos[..., 0] <= self.target_x_max)
+                  & (pos[..., 1] >= self.target_y_min) & (pos[..., 1] <= self.target_y_max))
+        upright = z_axis[:, 1:3, 2] >= self.upright_cos_threshold
+        settled = ((torch.linalg.vector_norm(self.object_lin_vel[:, 1:3], dim=-1) <= self.max_linear_speed)
+                   & (torch.linalg.vector_norm(self.object_ang_vel[:, 1:3], dim=-1) <= self.max_angular_speed))
+        separated = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        for left, right, distance in ((0, 1, self.min_plate_fork_distance),
+                                       (0, 2, self.min_plate_cup_distance),
+                                       (1, 2, self.min_fork_cup_distance)):
+            delta = (centers[:, left, :2] - centers[:, right, :2]).abs()
+            disjoint_bounds = (delta >= extent[:, left, :2] + extent[:, right, :2]).any(dim=-1)
+            center_distance = torch.linalg.vector_norm(
+                self.object_pos[:, left, :2] - self.object_pos[:, right, :2], dim=-1)
+            separated &= disjoint_bounds & (center_distance >= distance)
+        released = (torch.linalg.vector_norm(self.gripper_pos[:, None, :] - centers[:, 1:3], dim=-1)
+                    >= self.release_distance).all(dim=-1)
+        lifted = self.object_lifted.all(dim=-1) if self.require_lift else torch.ones_like(released)
+        return {"on_table": (supported & on_table).all(dim=-1), "inside": inside.all(dim=-1),
+                "upright": upright.all(dim=-1), "settled": settled.all(dim=-1),
+                "separated": separated, "released": released, "lifted": lifted,
+                "bottom": bottom}
+
     def _basic_placement_validity(self):
-        """Preference-neutral validity predicate.
-
-        Only the movable fork and cup must be inside the target region,
-        upright, and settled. The plate is fixed and acts as a reference.
-        """
-
-        states = self.root_state_tensor[
-            self.object_actor_indices
-        ]
-
-        positions = (
-            states[..., 0:3]
-            - self.env_origins.unsqueeze(1)
-        )
-        quaternions = states[..., 3:7]
-
-        linear_speeds = torch.linalg.vector_norm(
-            states[..., 7:10], dim=-1
-        )
-        angular_speeds = torch.linalg.vector_norm(
-            states[..., 10:13], dim=-1
-        )
-
-        # Only fork and cup need to enter the target region.
-        movable_positions = positions[:, 1:3, :]
-
-        inside = (
-            (movable_positions[..., 0] >= self.target_x_min)
-            & (movable_positions[..., 0] <= self.target_x_max)
-            & (movable_positions[..., 1] >= self.target_y_min)
-            & (movable_positions[..., 1] <= self.target_y_max)
-        )
-
-        # Compute each object's local vertical axis in world coordinates.
-        local_up = torch.zeros(
-            (self.num_envs, self.NUM_OBJECTS, 3),
-            device=self.device,
-        )
-        local_up[..., 2] = 1.0
-
-        world_up = quat_apply(
-            quaternions.reshape(-1, 4),
-            local_up.reshape(-1, 3),
-        )
-        world_up = world_up.view(
-            self.num_envs, self.NUM_OBJECTS, 3
-        )
-
-        # Only the movable objects are checked for uprightness.
-        upright = (
-            world_up[:, 1:3, 2]
-            >= self.upright_cos_threshold
-        )
-
-        # Only the movable objects are checked for settling.
-        settled = (
-            (linear_speeds[:, 1:3] <= self.max_linear_speed)
-            & (angular_speeds[:, 1:3] <= self.max_angular_speed)
-        )
-
-        plate_pos = positions[:, 0]
-        fork_pos = positions[:, 1]
-        cup_pos = positions[:, 2]
-
-        plate_fork_ok = (
-            torch.linalg.vector_norm(
-                plate_pos - fork_pos, dim=-1
-            )
-            >= self.min_plate_fork_distance
-        )
-
-        plate_cup_ok = (
-            torch.linalg.vector_norm(
-                plate_pos - cup_pos, dim=-1
-            )
-            >= self.min_plate_cup_distance
-        )
-
-        fork_cup_ok = (
-            torch.linalg.vector_norm(
-                fork_pos - cup_pos, dim=-1
-            )
-            >= self.min_fork_cup_distance
-        )
-
-        no_overlap = (
-            plate_fork_ok & plate_cup_ok & fork_cup_ok
-        )
-
-        return (
-            inside.all(dim=-1)
-            & upright.all(dim=-1)
-            & settled.all(dim=-1)
-            & no_overlap
-        )
+        checks = self._placement_checks()
+        return (checks["on_table"] & checks["inside"] & checks["upright"] & checks["settled"]
+                & checks["separated"] & checks["released"] & checks["lifted"])
 
     def compute_reward(self, actions):
-        # This is a basic task-validity metric, not the learned
-        # preference reward. Eureka supplies the learned reward.
-        valid = self._basic_placement_validity()
-
-        self.success_hold_count = torch.where(
-            valid,
-            self.success_hold_count + 1,
-            torch.zeros_like(self.success_hold_count),
-        )
-
-        success = (
-            self.success_hold_count >= self.success_hold_steps
-        )
-
-        timeout = (
-            self.progress_buf >= self.max_episode_length - 1
-        )
-
-        self.reset_buf[:] = (
-            success | timeout
-        ).to(self.reset_buf.dtype)
-
-        self.successes[:] = torch.maximum(
-            self.successes,
-            success.to(self.successes.dtype),
-        )
-
-        self.gt_rew_buf[:] = success.to(
-            self.gt_rew_buf.dtype
-        )
-        self.consecutive_successes[:] = self.successes.mean()
-
+        # Eureka inserts its learned reward at the top of this method.
+        # Direct Isaac Gym runs use a sparse validity reward by default.
+        checks = self._placement_checks()
+        self.object_lifted |= checks["bottom"] > self.table_top_z + self.lift_height
+        checks["lifted"] = self.object_lifted.all(dim=-1) if self.require_lift else checks["lifted"]
+        valid = (checks["on_table"] & checks["inside"] & checks["upright"] & checks["settled"]
+                 & checks["separated"] & checks["released"] & checks["lifted"])
+        self.success_hold_count = torch.where(valid, self.success_hold_count + 1,
+                                               torch.zeros_like(self.success_hold_count))
+        success = self.success_hold_count >= self.success_hold_steps
+        timeout = self.progress_buf >= self.max_episode_length - 1
+        fallen = (self.object_pos[:, 1:3, 2] < self.table_top_z - 0.15).any(dim=-1)
+        self.reset_buf[:] = (success | timeout | fallen).to(self.reset_buf.dtype)
+        self.successes[:] = success.to(self.successes.dtype)
+        self.gt_rew_buf[:] = self.successes
+        if not getattr(self, "eureka_reward", False):
+            self.rew_buf[:] = self.gt_rew_buf
+        # Count each completed episode once, before its state is reset.
+        completed = self.successes[self.reset_buf.bool()]
+        count = completed.numel()
+        if count:
+            self.completed_episodes += count
+            self.successful_episodes += int(completed.sum().item())
+            recent = completed[-self.success_window:]
+            size = recent.numel()
+            indices = (torch.arange(size, device=self.device) + self.outcome_cursor) % self.success_window
+            self.episode_outcomes[indices] = recent
+            self.outcome_cursor = (self.outcome_cursor + size) % self.success_window
+            self.outcome_count = min(self.success_window, self.outcome_count + size)
+        rate = self.episode_outcomes.sum() / max(1, self.outcome_count)
+        self.consecutive_successes[:] = rate
+        self.extras["episode_success_rate"] = rate
+        self.extras["completed_episodes"] = torch.tensor(float(self.completed_episodes), device=self.device)
         self.extras["gt_reward"] = self.gt_rew_buf.mean()
         self.extras["successes"] = self.successes
-        self.extras["consecutive_successes"] = (
-            self.consecutive_successes.mean()
-        )
+        self.extras["consecutive_successes"] = rate
+        for name in ("on_table", "inside", "upright", "settled", "separated", "released", "lifted"):
+            self.extras["placement_" + name] = checks[name].float().mean()
 
     def reset_idx(self, env_ids):
         if env_ids.numel() == 0:
@@ -916,12 +889,16 @@ class FrankaTableSetting(VecTask):
             selected_franka_indices.numel(),
         )
 
+        self.actions[env_ids_long] = 0.0
+        self.object_lifted[env_ids_long] = False
         self.success_hold_count[env_ids_long] = 0
         self.progress_buf[env_ids_long] = 0
         self.reset_buf[env_ids_long] = 0
         self.successes[env_ids_long] = 0.0
 
     def pre_physics_step(self, actions):
+        # Reset before acting so terminal next-observations are preserved.
+        self.reset_idx(self.reset_buf.nonzero(as_tuple=False).squeeze(-1))
         self.actions = actions.clone().to(self.device)
 
         targets = (
@@ -947,13 +924,6 @@ class FrankaTableSetting(VecTask):
 
     def post_physics_step(self):
         self.progress_buf += 1
-
-        env_ids = self.reset_buf.nonzero(
-            as_tuple=False
-        ).squeeze(-1)
-
-        if env_ids.numel() > 0:
-            self.reset_idx(env_ids)
 
         self.compute_observations()
         self.compute_reward(self.actions)

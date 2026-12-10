@@ -20,7 +20,8 @@ def read_metrics(log_path, returncode):
         raise ValueError(f"Could not read TensorBoard results at {directories[-1]}: {exc}") from exc
     metrics = {key: np.asarray(values, dtype=float) for key, values
                in loaded.items() if len(values)}
-    score_key = "consecutive_successes" if "consecutive_successes" in metrics else "gt_reward"
+    score_key = ("episode_success_rate" if "episode_success_rate" in metrics else
+                 "consecutive_successes" if "consecutive_successes" in metrics else "gt_reward")
     if score_key not in metrics or not np.isfinite(metrics[score_key]).all():
         raise ValueError("Training has no finite task score")
     correlation = 0.0
@@ -31,4 +32,5 @@ def read_metrics(log_path, returncode):
             value = np.corrcoef(gt[:length], generated[:length])[0, 1]
             if np.isfinite(value):
                 correlation = float(value)
-    return metrics, float(np.max(metrics[score_key])), correlation
+    score = metrics[score_key][-1] if score_key == "episode_success_rate" else np.max(metrics[score_key])
+    return metrics, float(score), correlation

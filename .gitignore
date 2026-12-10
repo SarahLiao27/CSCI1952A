@@ -3,7 +3,15 @@ outputs/
 *.egg-info/
 wandb
 isaacgym/
-isaacgymenvs/isaacgymenvs/
+isaacgymenvs/isaacgymenvs/*
+!isaacgymenvs/isaacgymenvs/cfg/
+isaacgymenvs/isaacgymenvs/cfg/*
+!isaacgymenvs/isaacgymenvs/cfg/task/
+!isaacgymenvs/isaacgymenvs/cfg/train/
+isaacgymenvs/isaacgymenvs/cfg/task/*
+isaacgymenvs/isaacgymenvs/cfg/train/*
+!isaacgymenvs/isaacgymenvs/cfg/task/FrankaTableSetting.yaml
+!isaacgymenvs/isaacgymenvs/cfg/train/FrankaTableSettingPPO.yaml
 log-VLLM/
 log-eureka/
 # Human review artifacts and shared preference dataset

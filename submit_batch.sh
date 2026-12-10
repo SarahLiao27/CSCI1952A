@@ -104,3 +104,9 @@ python -c 'import isaacgym'
 #     max_parallel_training=4 num_eval=3 \
 #     preferences.mode=none \
 #     "model=$model" "llm_base_url=$base_url" "$@"
+
+# Base Eureka by default. Override with preferences.mode=text for written feedback,
+# or preferences.mode=every_n preferences.every_n=1 for pairwise + text.
+python -u eureka.py env=humanoid sample=8 iteration=5 max_iterations=1000 \
+    capture_video=False llm_max_tokens=2048 max_parallel_training=1 num_eval=3 \
+    preferences.mode=none "model=$model" "llm_base_url=$base_url" "$@"

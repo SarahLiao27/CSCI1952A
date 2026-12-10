@@ -18,7 +18,7 @@ PROFILES = {
                      "action_energy", "hand_joint_speed"),
     },
     "FrankaTableSetting": {
-        "schema": "franka-table-setting-root-v1",
+        "schema": "franka-table-setting-manipulation-v2",
         "camera_version": "table-setting-front-v1",
         "camera_horizontal_fov": 60.0,
         "state_size": 39,  # 3 objects x 13 root-state values

@@ -1,0 +1,92 @@
+# Franka table-setting task. All coordinates are local to each Isaac Gym env.
+name: FrankaTableSetting
+physics_engine: ${..physics_engine}
+
+env:
+  numEnvs: ${resolve_default:4096,${...num_envs}}
+  envSpacing: 2.5
+  episodeLength: 500
+  enableDebugVis: False
+
+  clipObservations: 5.0
+  clipActions: 1.0
+  actionScale: 2.0
+  # Floor-mounted base outside the tabletop; open gripper faces down.
+  robotBasePosition: [1.0, 0.0, 0.0]
+  robotDefaultDofPos: [0.0, -0.6, 0.0, -1.8, 0.0, 1.2, 0.785, 0.04, 0.04]
+  dofVelocityScale: 0.1
+  aggregateMode: 3
+
+  # Static tabletop: center [x, y, z], with z measured from the ground plane.
+  table:
+    length: 1.0
+    width: 0.9
+    thickness: 0.08
+    center: [0.4, 0.0, 0.56]
+
+  objects:
+    plateHeight: 0.012
+
+  # Fixed starting poses. Object order is plate, fork, cup.
+  # The plate stays fixed; the Franka manipulates the fork and cup.
+  initialPlateX: 0.50
+  initialPlateY: -0.25
+  initialMovableObjectX: 0.35 # closer to robot, still outside the target region
+  initialMovableObjectY: [0.0, 0.25]
+  # initialObjectX: 0.50
+  # initialObjectY: [-0.25, 0.0, 0.25]
+
+
+  # Preference-neutral target region on the robot-facing part of the tabletop.
+  # Preference-specific relative layout/orientation is deliberately NOT encoded here.
+  targetRegion:
+    xMin: 0.42
+    xMax: 0.78
+    yMin: -0.30
+    yMax: 0.30
+
+  successHoldSteps: 60 # approximately one second
+  supportHeightTolerance: 0.008 # geometric support within 8 mm of tabletop
+  requireLift: True # both movable objects must have been lifted this episode
+  liftHeight: 0.03 # lowest collision point at least 3 cm above tabletop
+  releaseDistance: 0.06 # finger-pad center clear of both object centers
+  successWindow: 1000 # rolling completed-episode outcomes
+  maxLinearSpeed: 0.10
+  maxAngularSpeed: 0.80
+  uprightCosThreshold: 0.90
+  minPlateForkDistance: 0.17
+  minPlateCupDistance: 0.16
+  minForkCupDistance: 0.12
+
+  asset:
+    assetRoot: "../../assets"
+    assetFileNameFranka: "urdf/franka_description/robots/franka_panda.urdf"
+    assetFileNamePlate: "urdf/table_setting/plate.urdf"
+    assetFileNameFork: "urdf/table_setting/fork.urdf"
+    assetFileNameCup: "urdf/table_setting/cup.urdf"
+
+  enableCameraSensors: False
+
+sim:
+  dt: 0.0166
+  substeps: 1
+  up_axis: "z"
+  use_gpu_pipeline: ${eq:${...pipeline},"gpu"}
+  gravity: [0.0, 0.0, -9.81]
+  physx:
+    num_threads: ${....num_threads}
+    solver_type: ${....solver_type}
+    use_gpu: ${contains:"cuda",${....sim_device}}
+    num_position_iterations: 12
+    num_velocity_iterations: 1
+    contact_offset: 0.005
+    rest_offset: 0.0
+    bounce_threshold_velocity: 0.2
+    max_depenetration_velocity: 1000.0
+    default_buffer_size_multiplier: 5.0
+    max_gpu_contact_pairs: 1048576
+    num_subscenes: ${....num_subscenes}
+    contact_collection: 0
+
+task:
+  randomize: False

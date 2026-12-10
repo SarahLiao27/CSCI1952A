@@ -39,6 +39,10 @@ class Store:
                     id INTEGER PRIMARY KEY, task TEXT NOT NULL, payload TEXT NOT NULL,
                     created TEXT DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS text_comments (
+                    round_id TEXT NOT NULL, annotator TEXT NOT NULL, comment TEXT NOT NULL,
+                    created TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(round_id, annotator)
+                );
             """)
 
             # Existing shared datasets retain their rounds, votes, and models.
@@ -47,6 +51,8 @@ class Store:
             for name in ("incumbent", "participants", "scores"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE rounds ADD COLUMN {name} TEXT")
+            if "mode" not in columns:
+                db.execute("ALTER TABLE rounds ADD COLUMN mode TEXT NOT NULL DEFAULT 'pairwise'")
 
     @contextmanager
     def connect(self):
@@ -100,12 +106,47 @@ class Store:
                 (pair_id, annotator.strip(), choice, comment.strip()),
             )
 
+    def create_text_round(self, round_id, task, iteration, participant):
+        """Publish the task-selected policy before accepting any human feedback."""
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO rounds(id,task,iteration,mode,winner,participants)
+                   VALUES (?,?,?,'text',?,?)""",
+                (round_id, task, iteration, participant["candidate_id"], json.dumps([participant])),
+            )
+
+    def save_text(self, round_id, annotator, comment):
+        if (not isinstance(annotator, str) or not annotator.strip() or len(annotator) > 100
+                or not isinstance(comment, str) or not comment.strip() or len(comment) > 4000):
+            raise ValueError("Enter a reviewer ID and feedback of 1–4000 characters")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT mode,status FROM rounds WHERE id=?", (round_id,)).fetchone()
+            if row is None or row["mode"] != "text" or row["status"] != "pending":
+                raise ValueError("Text review is closed or does not exist")
+            db.execute(
+                """INSERT INTO text_comments(round_id,annotator,comment) VALUES (?,?,?)
+                   ON CONFLICT(round_id,annotator) DO UPDATE SET
+                   comment=excluded.comment,created=CURRENT_TIMESTAMP""",
+                (round_id, annotator.strip(), comment.strip()),
+            )
+
+    def text_comments(self, round_id):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM text_comments WHERE round_id=? ORDER BY annotator", (round_id,))]
+
     def finish_round(self, round_id):
         with self.connect() as db:
             # Block votes while we check completeness and close the round.
             db.execute("UPDATE rounds SET status=status WHERE id=?", (round_id,))
             round_state = db.execute("SELECT * FROM rounds WHERE id=?", (round_id,)).fetchone()
             if round_state is not None and round_state["status"] == "complete":
+                return round_state["winner"]
+            if round_state is not None and round_state["mode"] == "text":
+                if not db.execute("SELECT 1 FROM text_comments WHERE round_id=?", (round_id,)).fetchone():
+                    raise ValueError("Save textual feedback before finishing")
+                db.execute("UPDATE rounds SET status='complete' WHERE id=?", (round_id,))
                 return round_state["winner"]
             pairs = db.execute("SELECT * FROM pairs WHERE round_id=?", (round_id,)).fetchall()
             if not pairs:

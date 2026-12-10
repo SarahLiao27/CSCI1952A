@@ -5,7 +5,8 @@ description: >-
   handleless cup around a fixed plate on a tabletop. The plate remains at
   a predefined location and serves as the reference point for object
   placement. Basic task validity requires the fork and cup to be placed
-  within the designated tabletop region, remain upright and stable, and
+  within the designated tabletop region after lifting them clear of the table,
+  releasing them, and keeping them supported, upright and stable for one second, and
   avoid overlapping with each other or the plate. The task does not prescribe
   a specific left/right arrangement or relative positioning of the fork and
   cup. These preference-sensitive spatial arrangements are learned from
