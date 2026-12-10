@@ -22,7 +22,7 @@ PROFILES = {
         "camera_version": "table-setting-front-v1",
         "camera_horizontal_fov": 60.0,
         "state_size": 39,  # 3 objects x 13 root-state values
-        "observations": 60,
+        "observations": 47,
         "actions": 9,
         "question": "Which rollout produces a better arrangement of the plate, fork, and cup?",
         "features": (
@@ -35,7 +35,6 @@ PROFILES = {
             "fork_cup_distance",
             "fork_yaw_sin",
             "fork_yaw_cos",
-            "cup_handle_toward_plate",
             "plate_upright",
             "fork_upright",
             "cup_upright",
@@ -133,29 +132,22 @@ def behavior(env, task, after, action):
             1.0 - 2.0 * (fy * fy + fz * fz),
         )
 
-        # The cup URDF places its handle along local +X.
-        # Rotate that direction into the world frame using the cup yaw.
-        cx, cy, cz, cw = cup_quat
-        cup_handle_x = 1.0 - 2.0 * (cy * cy + cz * cz)
-        cup_handle_y = 2.0 * (cx * cy + cw * cz)
-        cup_handle_direction = np.array([cup_handle_x, cup_handle_y])
+        # # Vector from the cup toward the plate.
+        # cup_to_plate = plate_pos[:2] - cup_pos[:2]
+        # cup_to_plate_norm = np.linalg.norm(cup_to_plate)
 
-        # Vector from the cup toward the plate.
-        cup_to_plate = plate_pos[:2] - cup_pos[:2]
-        cup_to_plate_norm = np.linalg.norm(cup_to_plate)
-
-        # +1 means the handle points toward the plate;
-        # -1 means it points away. This is a descriptive feature,
-        # not a hard-coded preference.
-        if cup_to_plate_norm > 1e-8:
-            cup_handle_toward_plate = float(
-                np.dot(
-                    cup_handle_direction,
-                    cup_to_plate / cup_to_plate_norm,
-                )
-            )
-        else:
-            cup_handle_toward_plate = 0.0
+        # # +1 means the handle points toward the plate;
+        # # -1 means it points away. This is a descriptive feature,
+        # # not a hard-coded preference.
+        # if cup_to_plate_norm > 1e-8:
+        #     cup_handle_toward_plate = float(
+        #         np.dot(
+        #             cup_handle_direction,
+        #             cup_to_plate / cup_to_plate_norm,
+        #         )
+        #     )
+        # else:
+        #     cup_handle_toward_plate = 0.0
 
         # Uprightness: world-space vertical component of each object's
         # local +Z axis. A value near 1 indicates an upright object.
@@ -184,7 +176,6 @@ def behavior(env, task, after, action):
             fork_cup_distance,
             np.sin(fork_yaw),
             np.cos(fork_yaw),
-            cup_handle_toward_plate,
             *upright_scores,
             np.mean(linear_speeds),
             np.mean(angular_speeds),

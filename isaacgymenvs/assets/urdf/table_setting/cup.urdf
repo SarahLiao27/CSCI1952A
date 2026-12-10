@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<robot name="simple_handleless_cup">
+
+  <material name="ceramic">
+    <color rgba="0.82 0.86 0.92 1"/>
+  </material>
+
+  <link name="cup_root">
+
+    <inertial>
+      <origin xyz="0 0 0.045"/>
+      <mass value="0.12"/>
+      <inertia
+        ixx="0.00008"
+        ixy="0"
+        ixz="0"
+        iyy="0.00008"
+        iyz="0"
+        izz="0.00005"/>
+    </inertial>
+
+    <visual>
+      <origin xyz="0 0 0.045"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.09"/>
+      </geometry>
+      <material name="ceramic"/>
+    </visual>
+
+    <collision>
+      <origin xyz="0 0 0.045"/>
+      <geometry>
+        <cylinder radius="0.035" length="0.09"/>
+      </geometry>
+    </collision>
+
+  </link>
+
+</robot>
