@@ -109,14 +109,29 @@ def get_rlgames_env_creator(
             _sim_device = sim_device
             _rl_device = rl_device
             
+        # try:
+        #     # task_caller = import_class_from_file(env_path, task_name)
+        #     import importlib
+        #     module_name = f"isaacgymenvs.tasks.{task_config['env']['env_name'].lower()}"
+        #     module = importlib.import_module(module_name)
+        #     task_caller = getattr(module, task_name)
+        # except:
+        #     task_caller = isaacgym_task_map[task_name]
+        import importlib
+        module_name = f"isaacgymenvs.tasks.{task_config['env']['env_name'].lower()}"
+
         try:
-            # task_caller = import_class_from_file(env_path, task_name)
-            import importlib
-            module_name = f"isaacgymenvs.tasks.{task_config['env']['env_name'].lower()}"
             module = importlib.import_module(module_name)
             task_caller = getattr(module, task_name)
-        except:
-            task_caller = isaacgym_task_map[task_name]
+
+        except (ImportError, AttributeError) as e:
+            print(f"Dynamic task import failed: {module_name}")
+            print(f"Error: {repr(e)}")
+
+            if task_name in isaacgym_task_map:
+                task_caller = isaacgym_task_map[task_name]
+            else:
+                raise
         
         env = task_caller(
             cfg=task_config,

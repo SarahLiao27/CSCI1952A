@@ -157,32 +157,66 @@ def main(cfg):
                 response_cur = responses[response_id]["message"]["content"]
                 logging.info(f"Iteration {iter}: Processing Code Run {response_id}")
 
-                # Regex patterns to extract python code enclosed in LLM response
-                patterns = [
-                    r'```python(.*?)```',
-                    r'```(.*?)```',
-                    r'"""(.*?)"""',
-                    r'""(.*?)""',
-                    r'"(.*?)"',
-                ]
-                for pattern in patterns:
-                    code_string = re.search(pattern, response_cur, re.DOTALL)
-                    if code_string is not None:
-                        code_string = code_string.group(1).strip()
-                        break
-                code_string = response_cur if not code_string else code_string
+                # # Regex patterns to extract python code enclosed in LLM response
+                # patterns = [
+                #     r'```python(.*?)```',
+                #     r'```(.*?)```',
+                #     r'"""(.*?)"""',
+                #     r'""(.*?)""',
+                #     r'"(.*?)"',
+                # ]
+                # for pattern in patterns:
+                #     code_string = re.search(pattern, response_cur, re.DOTALL)
+                #     if code_string is not None:
+                #         code_string = code_string.group(1).strip()
+                #         break
+                # code_string = response_cur if not code_string else code_string
 
-                # Remove unnecessary imports
+                # # Remove unnecessary imports
+                # lines = code_string.split("\n")
+                # for i, line in enumerate(lines):
+                #     if line.strip().startswith("def "):
+                #         code_string = "\n".join(lines[i:])
+                
+                # Extract Python code from the LLM response.
+                fenced_match = re.search(
+                    r"```(?:python)?[ \t]*\n?(.*?)(?:```|$)",
+                    response_cur,
+                    re.DOTALL | re.IGNORECASE,
+                )
+
+                if fenced_match:
+                    code_string = fenced_match.group(1).strip()
+                else:
+                    logging.warning("Could not find Python code in LLM response.")
+                    continue
+
+                # Remove unnecessary imports.
                 lines = code_string.split("\n")
                 for i, line in enumerate(lines):
                     if line.strip().startswith("def "):
                         code_string = "\n".join(lines[i:])
+                        break
+                
+                with open(f"env_iter{iter}_response{response_id}_raw.txt", "w") as f:
+                    f.write(response_cur)
+
+                with open(f"env_iter{iter}_response{response_id}_extracted.py", "w") as f:
+                    f.write(code_string)
                     
                 # Add the Eureka Reward Signature to the environment code
+                # try:
+                #     gpt_reward_signature, input_lst = get_function_signature(code_string)
+                # except Exception as e:
+                #     logging.info(f"Iteration {iter}: Code Run {response_id} cannot parse function signature!")
+                #     continue
                 try:
                     gpt_reward_signature, input_lst = get_function_signature(code_string)
                 except Exception as e:
-                    logging.info(f"Iteration {iter}: Code Run {response_id} cannot parse function signature!")
+                    logging.exception(
+                        "Iteration %s: Code Run %s failed to parse function signature: %s: %s",
+                        iter, response_id, type(e).__name__, e
+                    )
                     continue
 
                 response_ids.append(response_id)

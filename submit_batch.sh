@@ -6,10 +6,14 @@
 #SBATCH --gres=gpu:2
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=24G
-#SBATCH --time=12:00:00
-#SBATCH --output=log-eureka/eureka-%j.out
+#SBATCH --time=1:00:00
+#SBATCH --output=eureka-%j.out
 
 set -euo pipefail
+
+# Initialize Conda on Oscar
+module load miniforge3/25.3.0-3
+source "${MAMBA_ROOT_PREFIX}/etc/profile.d/conda.sh"
 
 # Submit from the repository root. Arguments to sbatch override Eureka defaults below.
 cd "${SLURM_SUBMIT_DIR:?}"
@@ -27,18 +31,19 @@ fi
 model=cyankiwi/Qwen3.8-27B-AWQ-INT4
 port=${QWEN_PORT:-8000}
 base_url="http://127.0.0.1:$port/v1"
-mkdir -p log-VLLM
-server_log="$PWD/log-VLLM/vllm-${SLURM_JOB_ID}.log"
+server_log="$PWD/vllm-${SLURM_JOB_ID}.log"
 
-eval "$(conda shell.bash hook)"
-conda activate eureka-vllm
+# eval "$(conda shell.bash hook)"
+conda activate vllm #conda activate eureka-vllm
+export PYTHONNOUSERSITE=1
+unset PYTHONPATH
 if curl -s --max-time 2 "$base_url/models" >/dev/null; then
     echo "Port $port is already serving HTTP on $(hostname). Set QWEN_PORT to another port." >&2
     exit 1
 fi
 
 CUDA_VISIBLE_DEVICES="$qwen_gpu" VLLM_USE_FLASHINFER_SAMPLER=0 \
-    vllm serve "$model" --host 127.0.0.1 --port "$port" \
+    "$CONDA_PREFIX/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --language-model-only --gpu-memory-utilization 0.97 \
     --max-model-len 8192 --max-num-seqs 1 --enforce-eager \
     >"$server_log" 2>&1 &
