@@ -15,5 +15,5 @@ isaacgymenvs/isaacgymenvs/cfg/train/*
 log-VLLM/
 log-eureka/
 # Human review artifacts and shared preference dataset
-preference-data/
+preference-data*/
 tests/
