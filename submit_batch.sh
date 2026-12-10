@@ -40,7 +40,7 @@ fi
 CUDA_VISIBLE_DEVICES="$qwen_gpu" VLLM_USE_FLASHINFER_SAMPLER=0 \
     vllm serve "$model" --host 127.0.0.1 --port "$port" \
     --language-model-only --gpu-memory-utilization 0.97 \
-    --max-model-len 4096 --max-num-seqs 1 --enforce-eager \
+    --max-model-len 8192 --max-num-seqs 1 --enforce-eager \
     >"$server_log" 2>&1 &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
@@ -73,10 +73,29 @@ export EUREKA_GRAPHICS_DEVICE_ID="${EUREKA_GRAPHICS_DEVICE_ID:-0}"
 cd eureka
 echo "Starting Eureka on GPU $training_gpu"
 python -c 'import isaacgym'
-python -u eureka.py env=humanoid sample=8 iteration=5 max_iterations=1000 \
-    capture_video=False llm_max_tokens=1024 \
-    max_parallel_training=4 num_eval=3 \
-    preferences.mode=every_n preferences.every_n=1 \
-    preferences.include_previous_winner=true \
-    preferences.max_candidates=3 \
-    "model=$model" "llm_base_url=$base_url" "$@"
+# python -u eureka.py env=humanoid sample=8 iteration=5 max_iterations=1000 \
+#     capture_video=False llm_max_tokens=1024 \
+#     max_parallel_training=4 num_eval=3 \
+#     preferences.mode=every_n preferences.every_n=1 \
+#     preferences.include_previous_winner=true \
+#     preferences.max_candidates=3 \
+#     "model=$model" "llm_base_url=$base_url" "$@"
+# python -u eureka.py env=shadow_hand_door_close_inward sample=8 iteration=5 max_iterations=1000 \
+#     capture_video=False llm_max_tokens=2048 \
+#     max_parallel_training=4 num_eval=3 \
+#     preferences.mode=every_n preferences.every_n=1 \
+#     preferences.include_previous_winner=true \
+#     preferences.max_candidates=3 \
+#     preferences.resume_from=eureka/outputs/eureka/2026-12-05_01-28-15/preference_checkpoint_iter3.json \
+#     "model=$model" "llm_base_url=$base_url" "$@"
+
+# python -u eureka.py env=humanoid sample=8 iteration=5 max_iterations=1000 \
+#     capture_video=False llm_max_tokens=1024 \
+#     max_parallel_training=4 num_eval=3 \
+#     preferences.mode=none \
+#     "model=$model" "llm_base_url=$base_url" "$@"
+# python -u eureka.py env=shadow_hand_door_close_inward sample=8 iteration=5 max_iterations=1000 \
+#     capture_video=False llm_max_tokens=2048 \
+#     max_parallel_training=4 num_eval=3 \
+#     preferences.mode=none \
+#     "model=$model" "llm_base_url=$base_url" "$@"
