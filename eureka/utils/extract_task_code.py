@@ -83,7 +83,14 @@ def extract_observation_functions(filename, task='ant'):
 
 import ast
 
-def get_function_signature(code_string):
+def get_environment_attributes(code_string):
+    """Names referenced as self attributes, including inherited state used by the task."""
+    return {node.attr for node in ast.walk(ast.parse(code_string))
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.value.id == "self"}
+
+
+def get_function_signature(code_string, available_inputs=None):
     # Parse the code string into an AST
     module = ast.parse(code_string)
 
@@ -97,6 +104,10 @@ def get_function_signature(code_string):
     # For simplicity, we'll just return the signature of the first function definition
     function_def = function_defs[0]
 
+    if available_inputs is not None:
+        unknown = sorted({arg.arg for arg in function_def.args.args} - set(available_inputs))
+        if unknown:
+            raise ValueError("Reward inputs are not attributes of the current task: " + ", ".join(unknown))
     input_lst = []
     # Construct the function signature (within object class)
     signature = function_def.name + '(self.' + ', self.'.join(arg.arg for arg in function_def.args.args) + ')'

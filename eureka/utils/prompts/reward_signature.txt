@@ -1,90 +1,9 @@
+Determine reward inputs from the current environment code supplied in the user
+message. Use only exact attribute names shown as self.<name> in that environment.
+There is no universal argument list or fixed argument count across tasks.
 
-CRITICAL: TORCHSCRIPT CODE GENERATION RULES — THESE ARE MANDATORY.
-
-The generated compute_reward function MUST compile with torch.jit.script.
-
-NEVER generate:
-- Nested function definitions (any `def` inside compute_reward).
-- Helper functions or lambda expressions.
-- Python closures or decorators inside compute_reward.
-- Variables that are referenced before being assigned.
-- Variables with names such as ang_vel unless explicitly assigned first.
-- Python lists with append(), list comprehensions, or dynamically constructed containers.
-- Python features unsupported by TorchScript.
-
-ALL reward calculations MUST be written directly inside compute_reward.
-
-Use only:
-- The four function arguments: object_pos, object_quat,
-  object_lin_vel, object_ang_vel.
-- Local variables explicitly assigned inside compute_reward.
-- TorchScript-compatible PyTorch tensor operations.
-- Fixed-range for loops when necessary.
-- A dictionary literal for reward_components.
-
-Do not access self attributes inside the generated function.
-Do not invent additional function arguments.
-
-PREFERRED IMPLEMENTATION:
-- Use tensor slicing and vectorized operations instead of helper functions.
-- Preserve the environment dimension when reducing across objects.
-- Define every intermediate tensor before using it.
-- Avoid Python lists; use direct tensor operations.
-- Return total_reward and reward_components.
-
-BEFORE OUTPUTTING CODE, CHECK:
-1. Does compute_reward contain any nested `def` or lambda? If yes, remove it.
-2. Is every variable defined before its first use?
-3. Are all calculations TorchScript-compatible?
-4. Does the function use exactly the four established input tensors?
-5. Does every returned reward component have shape [num_envs]?
-
-A candidate that violates any of these rules is invalid.
-
-
-IMPORTANT TORCHSCRIPT RESTRICTIONS:
-- The compute_reward function is decorated with @torch.jit.script.
-- Do NOT define nested functions, helper functions, or lambda functions.
-- Implement all calculations directly inside compute_reward.
-- Use TorchScript-compatible PyTorch operations.
-- Use Python 3.8-compatible type annotations (Tuple and Dict from typing).
-- Avoid unsupported Python features and dynamic control flow.
-- Return both total_reward and reward_components.
-- Every variable referenced inside compute_reward must be explicitly defined
-  within the function or passed as a function argument.
-- Do not use undeclared variables, undefined constants, or variables assumed
-  to exist in the environment's global or class scope.
-- Define all reward hyperparameters explicitly inside compute_reward before
-  using them.
-- Do not introduce new function arguments solely to pass reward constants
-  unless they are part of the task's established reward interface.
-- Ensure that the function is self-contained and can be compiled by
-  torch.jit.script.
-
-REWARD SHAPE REQUIREMENTS:
-- Preserve the batch/environment dimension when computing rewards.
-- The total_reward and every entry in reward_components must contain exactly one scalar per environment.
-- When aggregating across multiple entities or objects, reduce over the entity dimension while preserving the environment dimension.
-- Do not assume a fixed number of environments, entities, or state dimensions.
-- Initialize total_reward using an appropriate per-environment tensor derived from the function inputs.
-- Ensure all returned reward tensors have compatible shapes.
-
-REWARD FUNCTION INTERFACE:
-- Follow the current task's actual reward-state inputs and environment implementation to determine the function signature.
-- Preserve the task's existing reward interface wherever possible.
-- Do NOT copy parameter names, argument counts, or signatures from this illustrative example.
-- Do NOT invent reward arguments or use environment attributes that are not explicitly available.
-- Ensure the function definition and its environment call site agree exactly in parameter count, order, and meaning.
-- Verify that every argument passed at the call site exists and contains the expected state data.
-
-GENERAL FUNCTION STRUCTURE (ILLUSTRATIVE ONLY):
-
-@torch.jit.script
-def compute_reward(
-    state_1: torch.Tensor,
-    state_2: torch.Tensor
-) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-    ...
-    return total_reward, reward_components
-
-The example above illustrates only the required function structure and return types. Its parameter names and count are NOT specifications for the current task. Use the actual reward-state inputs of the current task instead.
+Eureka constructs calls by passing self.<argument_name> for each function
+argument, in declaration order. Each name must exist at reward-computation time.
+Use the actual tensor shapes and meanings from the supplied environment. Annotate
+tensors as torch.Tensor and scalar floats as float. Do not assume names or shapes
+from another task. Preserve the current task's established interface where possible.

@@ -1,0 +1,25 @@
+For ShadowHandDoorCloseInward, use this task-specific reward interface:
+
+def compute_reward(
+    door_left_handle_pos: torch.Tensor,
+    door_right_handle_pos: torch.Tensor,
+    left_hand_pos: torch.Tensor,
+    right_hand_pos: torch.Tensor,
+    fingertip_pos: torch.Tensor,
+    fingertip_another_pos: torch.Tensor,
+    object_dof_pos: torch.Tensor,
+    object_dof_vel: torch.Tensor,
+    actions: torch.Tensor
+) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+
+These names are real self attributes. Handle and palm positions are [N,3].
+fingertip_pos [N,5,3] belongs to the right hand (robot0);
+fingertip_another_pos [N,5,3] belongs to the left hand (robot1).
+Door joint positions/velocities are [N,2]. Actions are [N,52].
+Door joints start around 1.57 radians and close toward zero. The built-in success
+check uses abs(door_right_handle_pos[:,1] - door_left_handle_pos[:,1]) < 0.5.
+
+The door frame's root pose does not describe panel opening. If root state is
+needed, its actual names are object_pos [N,3], object_rot [N,4], object_linvel
+[N,3], object_angvel [N,3], and goal_rot [N,4]. Door frame and displaced goal
+root poses are not handle-closure targets.

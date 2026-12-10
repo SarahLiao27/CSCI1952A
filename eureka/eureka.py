@@ -15,6 +15,7 @@ from preferences.metrics import read_metrics
 from preferences.tasks import profile as preference_profile
 from preferences.workflow import select as preference_select
 from utils.local_llm import generate_rewards
+from utils.prompt_utils import build_system_prompt
 from utils.misc import * 
 from utils.file_utils import find_files_with_substring, load_tensorboard_logs
 from utils.create_task import create_task
@@ -65,20 +66,17 @@ def main(cfg):
     shutil.copy(task_obs_file, f"env_init_obs.py")
     task_code_string  = file_to_string(task_file)
     task_obs_code_string  = file_to_string(task_obs_file)
+    available_reward_inputs = get_environment_attributes(task_code_string + "\n" + task_obs_code_string)
     output_file = f"{ISAAC_ROOT_DIR}/tasks/{env_name}{suffix.lower()}.py"
 
     # Loading all text prompts
     prompt_dir = f'{EUREKA_ROOT_DIR}/utils/prompts'
-    initial_system = file_to_string(f'{prompt_dir}/initial_system.txt')
-    code_output_tip = file_to_string(f'{prompt_dir}/code_output_tip.txt')
+    initial_system = build_system_prompt(prompt_dir, task)
     code_feedback = file_to_string(f'{prompt_dir}/code_feedback.txt')
     initial_user = file_to_string(f'{prompt_dir}/initial_user.txt')
-    signature_file = 'table_setting_reward_signature.txt' if task == 'FrankaTableSetting' else 'reward_signature.txt'
-    reward_signature = file_to_string(f'{prompt_dir}/{signature_file}')
     policy_feedback = file_to_string(f'{prompt_dir}/policy_feedback.txt')
     execution_error_feedback = file_to_string(f'{prompt_dir}/execution_error_feedback.txt')
 
-    initial_system = initial_system.format(task_reward_signature_string=reward_signature) + code_output_tip
     initial_user = initial_user.format(task_obs_code_string=task_obs_code_string, task_description=task_description)
     messages = [{"role": "system", "content": initial_system}, {"role": "user", "content": initial_user}]
 
@@ -121,6 +119,8 @@ def main(cfg):
         preference_run_id = resume["run_id"]
         incumbent = resume.get("incumbent")
         messages = resume["messages"]
+        # Keep saved reward/reflection history, but always apply the current shared rules.
+        messages[0] = {"role": "system", "content": initial_system}
         max_successes = resume["max_successes"]
         execute_rates = resume["execute_rates"]
         max_successes_reward_correlation = resume["correlations"]
@@ -211,12 +211,12 @@ def main(cfg):
                     
                 # Add the Eureka Reward Signature to the environment code
                 # try:
-                #     gpt_reward_signature, input_lst = get_function_signature(code_string)
+                #     gpt_reward_signature, input_lst = get_function_signature(code_string, available_reward_inputs)
                 # except Exception as e:
                 #     logging.info(f"Iteration {iter}: Code Run {response_id} cannot parse function signature!")
                 #     continue
                 try:
-                    gpt_reward_signature, input_lst = get_function_signature(code_string)
+                    gpt_reward_signature, input_lst = get_function_signature(code_string, available_reward_inputs)
                 except Exception as e:
                     logging.exception(
                         "Iteration %s: Code Run %s failed to parse function signature: %s: %s",
@@ -293,7 +293,7 @@ def main(cfg):
                     sampled = [f"{value:.2f}" for value in values[::epoch_freq][:5]]
                     content += (f"{name}: {sampled}, Max: {np.max(values):.2f}, "
                                 f"Mean: {np.mean(values):.2f}, Min: {np.min(values):.2f} \n")
-                content += code_feedback + code_output_tip
+                content += "\n\n" + code_feedback
                 candidates.append({
                     "response_id": response_id, "score": score, "correlation": correlation,
                     "content": content, "log_path": str(Path(log_path).resolve()),

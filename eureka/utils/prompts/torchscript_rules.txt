@@ -1,0 +1,24 @@
+The generated compute_reward function MUST compile with torch.jit.script.
+
+- Write one self-contained function; no helper or nested functions, lambdas,
+  closures, or decorators inside the function.
+- Use TorchScript-compatible PyTorch operations, not NumPy or unsupported
+  Python features. Use Python 3.8-compatible Tuple and Dict type annotations.
+- Every variable must be an argument or be explicitly assigned before use.
+- Define reward constants and hyperparameters locally; do not invent inputs
+  solely to pass constants.
+- Use exact environment attribute names as arguments, as specified in the
+  reward-input section. Do not rename fields or import another task's interface.
+- Eureka supplies self attributes as function arguments. The function itself
+  must not access self or assume access to environment globals.
+- Keep newly created tensors on the input tensors' device.
+- Prefer vectorized slicing and tensor operations. Fixed-range loops are allowed;
+  avoid dynamic containers, append(), and list comprehensions.
+- Preserve the batch dimension: total reward and every dictionary component
+  must have shape [num_envs], with one scalar per environment.
+- Reduce over object/entity dimensions without reducing over environments.
+  Never hard-code the batch size or assume all tasks have the same state shape.
+- Higher reward must mean better behavior. When possible, use dense guidance
+  toward task progress rather than only sparse success or inactivity bonuses.
+- Before returning code, silently check syntax, defined variables, argument names,
+  device placement, TorchScript compatibility, and all output shapes.

@@ -1,4 +1,4 @@
-For FrankaTableSetting, generate one self-contained TorchScript-compatible function:
+FrankaTableSetting reward inputs:
 
 def compute_reward(
     object_pos: torch.Tensor,
@@ -21,20 +21,9 @@ Gripper opening [N] is total finger-joint separation in meters. Actions have sha
 object_lifted is a bool tensor [N,2], recording whether fork/cup have each been lifted
 at least 3 cm clear of the tabletop this episode. It updates after reward computation.
 
-Give dense guidance for approaching an object, aligning and closing the fingers,
-lifting, transporting, releasing, and retracting. Do not rely solely on sparse
-placement bonuses or bonuses for leaving objects stationary at their starting poses.
-Use smooth distances from the gripper to the object's grasp region. Cup root is its
-bottom center; its center is 4.5 cm higher when upright. Fork root is near its handle.
-The plate is fixed and must not be manipulated. Left/right arrangement is a human
-preference, not a built-in success condition. Do not invent a universal arrangement.
-Validity requires both objects supported on the tabletop, inside the target region,
-upright, separated, settled, released, and previously lifted. Merely pushing objects
-or dropping them onto the floor cannot succeed. Use table_top_z rather than hard-coded
-world heights. Fork collision thickness is 4 mm; cup height is 9 cm and radius is 3.5 cm.
-
-Return a reward [N] and a dictionary of scalar-per-env components [N]. Higher reward
-must indicate better behavior. Each transformed term must have a named temperature.
-Use only the listed inputs and local constants. No nested functions, helpers, lambdas,
-NumPy, or undefined variables. Keep the complete implementation concise and return
-one Python code block. Device placement must match the inputs.
+The fixed plate must not be moved. Cup root is its bottom center, with the
+collision center 4.5 cm higher when upright. Fork root is near its handle;
+collision thickness is 4 mm. Cup height is 9 cm and radius is 3.5 cm.
+Use table_top_z for the tabletop reference height. The task description supplies
+placement and human preference objectives; the input specification does not
+prescribe a universal left/right arrangement.

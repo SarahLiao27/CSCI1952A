@@ -432,3 +432,32 @@ runs, `llm_max_tokens=2048 llm_timeout_seconds=1200` gives code more time withou
 requesting an unnecessarily long completion. The batch server defaults to an
 8,192-token context, configurable with `QWEN_MAX_MODEL_LEN`; prompt and completion
 must fit together. Reflection prompts can be longer than initial prompts.
+
+
+### Door reward input names
+
+Door closing and table setting have separate reward-interface prompts. Door root
+orientation/velocity attributes are `object_rot`, `object_linvel`, and
+`object_angvel`; the table-style names `object_quat`, `object_lin_vel`, and
+`object_ang_vel` do not exist on the door task. The door prompt recommends panel
+joint angles, handle/palm/fingertip positions, and actions. Generated argument
+names are checked against the environment source before training is launched.
+If older runs failed with `AttributeError: object_quat`, regenerate candidates
+with the corrected prompts; raising output limits or training epochs cannot fix
+that interface mismatch. Local regression checks remain ignored by Git.
+
+
+### Shared rules and task-specific reward inputs
+
+Every task's system prompt is built by `utils/prompt_utils.py` in the same order:
+role (`initial_system.txt`), mandatory TorchScript rules (`torchscript_rules.txt`),
+output rules (`code_output_tip.txt`), then its reward-input specification.
+Door closing uses `door_close_reward_signature.txt`; table setting uses
+`table_setting_reward_signature.txt`; other tasks use the generic
+`reward_signature.txt`, which asks for exact attributes from their environment.
+Task-specific files describe input names, shapes, units, and meanings. They do
+not replace the shared rules or define their own output format. Adding another
+task input file cannot bypass the common sections. All tasks return one complete
+Python code block, with analysis kept silent. Reflection feedback follows that
+same format. On resume, the system message is rebuilt from current files while
+saved reward/reflection history and completed human reviews are retained.
