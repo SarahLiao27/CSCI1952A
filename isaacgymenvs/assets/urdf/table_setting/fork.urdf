@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<robot name="simple_table_fork">
+  <material name="steel"><color rgba="0.72 0.74 0.78 1"/></material>
+  <link name="fork_root">
+    <inertial><origin xyz="0 0 0"/><mass value="0.025"/><inertia ixx="0.00002" ixy="0" ixz="0" iyy="0.00002" iyz="0" izz="0.00002"/></inertial>
+    <visual><origin xyz="-0.005 0 0"/><geometry><box size="0.115 0.012 0.004"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="-0.005 0 0"/><geometry><box size="0.115 0.012 0.004"/></geometry></collision>
+  </link>
+  <link name="tine_center">
+    <inertial><mass value="0.002"/><inertia ixx="0.000001" ixy="0" ixz="0" iyy="0.000001" iyz="0" izz="0.000001"/></inertial>
+    <visual><origin xyz="0.080 0 0"/><geometry><box size="0.080 0.003 0.003"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.080 0 0"/><geometry><box size="0.080 0.003 0.003"/></geometry></collision>
+  </link>
+  <link name="tine_left">
+    <inertial><mass value="0.002"/><inertia ixx="0.000001" ixy="0" ixz="0" iyy="0.000001" iyz="0" izz="0.000001"/></inertial>
+    <visual><origin xyz="0.080 0.009 0"/><geometry><box size="0.080 0.003 0.003"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.080 0.009 0"/><geometry><box size="0.080 0.003 0.003"/></geometry></collision>
+  </link>
+  <link name="tine_right">
+    <inertial><mass value="0.002"/><inertia ixx="0.000001" ixy="0" ixz="0" iyy="0.000001" iyz="0" izz="0.000001"/></inertial>
+    <visual><origin xyz="0.080 -0.009 0"/><geometry><box size="0.080 0.003 0.003"/></geometry><material name="steel"/></visual>
+    <collision><origin xyz="0.080 -0.009 0"/><geometry><box size="0.080 0.003 0.003"/></geometry></collision>
+  </link>
+  <joint name="center_fixed" type="fixed"><parent link="fork_root"/><child link="tine_center"/><origin xyz="0 0 0"/></joint>
+  <joint name="left_fixed" type="fixed"><parent link="fork_root"/><child link="tine_left"/><origin xyz="0 0 0"/></joint>
+  <joint name="right_fixed" type="fixed"><parent link="fork_root"/><child link="tine_right"/><origin xyz="0 0 0"/></joint>
+</robot>
