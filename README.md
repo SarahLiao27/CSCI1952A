@@ -418,3 +418,17 @@ and models remain stored but are excluded from the new table BT fit. Humanoid an
 door schemas are unchanged. The two table-setting base YAML files are explicitly allowed by `.gitignore`
 so they can be committed; Qwen-suffixed copies remain ignored and are generated
 at runtime.
+
+
+### Qwen request timeout
+
+`llm_timeout_seconds=1200` controls the HTTP read timeout for each candidate request.
+Slow local generation can exceed the old five-minute limit, especially with
+`llm_max_tokens=4096`. It is independent of `max_iterations` and applies separately
+to each of the sequential candidate requests. On a timeout, inspect
+`log-VLLM/vllm-<job-id>.log` to distinguish slow generation from a crashed/stalled
+server. Increase the timeout only when the engine is still progressing. For smoke
+runs, `llm_max_tokens=2048 llm_timeout_seconds=1200` gives code more time without
+requesting an unnecessarily long completion. The batch server defaults to an
+8,192-token context, configurable with `QWEN_MAX_MODEL_LEN`; prompt and completion
+must fit together. Reflection prompts can be longer than initial prompts.

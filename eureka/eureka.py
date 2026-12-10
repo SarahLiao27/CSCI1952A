@@ -141,7 +141,8 @@ def main(cfg):
             # Get Eureka response
             logging.info(f"Iteration {iter}: Generating {cfg.sample} samples with {model}")
             responses, usage = generate_rewards(
-                cfg.llm_base_url, model, messages, cfg.temperature, cfg.sample, cfg.llm_max_tokens
+                cfg.llm_base_url, model, messages, cfg.temperature, cfg.sample, cfg.llm_max_tokens,
+                cfg.llm_timeout_seconds
             )
 
             if cfg.sample == 1:
