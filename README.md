@@ -461,3 +461,53 @@ task input file cannot bypass the common sections. All tasks return one complete
 Python code block, with analysis kept silent. Reflection feedback follows that
 same format. On resume, the system message is rebuilt from current files while
 saved reward/reflection history and completed human reviews are retained.
+
+
+## Retrospective BT comparison plots on Oscar
+
+The manifest `eureka/cfg/bt_comparison.json` identifies the seven historical run
+folders, the two door pairwise sessions, rollout seeds 123/456, and 300-step clips.
+It freezes final model 5 from `preference-data-humanoid-pair` for Humanoid and final
+model 6 from `preference-data-door-2` for door closing. Both models have 54 labels.
+The same model rescoring is applied to all methods and iterations within its task.
+Stored online BT scores are not used and no model is refitted.
+
+From the repository root on Oscar:
+
+```bash
+mkdir -p log-eureka
+sbatch submit_bt_comparison.sh
+```
+
+This job uses one GPU, four CPUs, and 48 GB RAM for checkpoint playback only.
+It does not launch Qwen or train policies. Existing saved preference/text features
+are reused; selected baseline checkpoints are replayed for the same two seeds.
+The saved policy configurations and generated environment source are restored in
+an isolated package under the output folder, so existing training task files and
+preference databases are not overwritten. Original databases are opened read-only.
+The path resolver handles renamed timestamp folders and copied account prefixes.
+
+Outputs under `bt-comparison/`:
+
+- `humanoid_bt_scores.png` and `.pdf`
+- `door_closing_bt_scores.png` and `.pdf`
+- `iteration_scores.csv`, `rollout_scores.csv`, frozen model JSON files, and the manifest
+- `replays/` with new baseline clips, numeric transitions, and playback logs
+
+The line is the mean score over seeds; shading is the seed range, not a confidence
+interval over independent training runs. These are selected-policy scores at each
+iteration, rather than the highest BT score among all candidates. The door pairwise
+resume boundary at iteration 4 is deduplicated, and its retained original winner
+appears at each iteration. Humanoid text-only iterations 2 and 3 failed to produce
+valid policies, so they are shown as gaps rather than zero or imputed scores.
+BT scales differ between task models, so compare methods within each figure.
+The evaluator was learned from the pairwise run's own labels; this is retrospective
+model assessment, not held-out evidence of human preference.
+
+To inspect data readiness without a GPU, activate the eureka environment, change
+into `eureka/`, and run `python -m preferences.compare_runs --audit`. To rerun just
+plotting after playback has finished, run the module without `--replay-missing`.
+Use `--output` for a new destination or `--manifest` for another run grouping.
+Missing baseline features cause an actionable error instead of an incomplete graph.
+Completed playback is cached, so rerunning a failed job reuses valid artifacts.
+No test files are tracked in Git.

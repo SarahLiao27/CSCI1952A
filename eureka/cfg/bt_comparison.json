@@ -1,0 +1,53 @@
+{
+  "iterations": 5,
+  "seeds": [
+    123,
+    456
+  ],
+  "steps": 300,
+  "tasks": {
+    "Humanoid": {
+      "title": "Humanoid",
+      "model_data": "preference-data-humanoid-pair",
+      "model_id": 5,
+      "feature_data": [
+        "preference-data-humanoid-pair",
+        "preference-data-humanoid-text"
+      ],
+      "runs": {
+        "base": [
+          "2026-12-10_01-06-37(humanoid-base)"
+        ],
+        "text": [
+          "2026-12-10_23-30-33(humanoid-text)"
+        ],
+        "pair": [
+          "2026-11-29_15-16-30(humanoid-pair)"
+        ]
+      },
+      "dt": 0.0166
+    },
+    "ShadowHandDoorCloseInward": {
+      "title": "Door closing",
+      "model_data": "preference-data-door-2",
+      "model_id": 6,
+      "feature_data": [
+        "preference-data-door-2",
+        "preference-data-door-text"
+      ],
+      "runs": {
+        "base": [
+          "2026-12-10_06-14-06(door-base)"
+        ],
+        "text": [
+          "2026-12-10_17-06-38(door-text)"
+        ],
+        "pair": [
+          "2026-12-05_01-28-15(door-pair-part1)",
+          "2026-12-05_14-07-37(door-pair-part2)"
+        ]
+      },
+      "dt": 0.01667
+    }
+  }
+}
